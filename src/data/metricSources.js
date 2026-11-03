@@ -297,7 +297,7 @@ export const METRIC_SOURCES = {
   // ---- Outreach outcomes: meetings via replies, opportunities via the Outreach SF campaigns ----
   // Counted ONCE each, because Salesforce writes one row per meeting ATTENDEE — a meeting with
   // three attendees is three rows and one meeting. The de-duplication also spans sequences, but
-  // that is a safety net rather than a description of the data: within the three marketing
+  // that is a safety net rather than a description of the data: within the marketing
   // workstreams no meeting and no opportunity is currently attributed to more than one sequence
   // (verified 18 Sep — 5 meetings, 138 opportunities, all one-to-one), so per-sequence rows add
   // to the total. Outbound prospecting sequences only.

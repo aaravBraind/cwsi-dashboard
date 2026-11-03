@@ -2675,11 +2675,18 @@ export async function getCampaignThemes(filters = {}) {
 //   "CWSI Secure <pillar> Outbound …"  → Historic Data Reactivation   (her "Workstream 3")
 //   "CWSI - SoPro <region> <product> …" → Outbound Prospecting · SoPro
 //   "CWSI - Microsoft <region> <product> …" → Outbound Prospecting · Microsoft TUM
+//   "CWSI - Samsung Knox <region>"        → Outbound Prospecting · Samsung Knox  (added 4 Nov 2026:
+//       outbound to CWSI's Samsung Knox customer list; one sequence per region, sent from each
+//       seller's mailbox, so it has no rep segment in the name)
+// Keep in step with the SAME rule in the database (v_outreach_meeting_candidates,
+// v_outreach_attributed_meetings, v_outreach_run_vs_ongoing, get_outreach_meetings_rule —
+// migration 20261104000000_outreach_samsung_knox_workstream.sql).
 // Anything else (events, webinar/campaign follow-ups, single-account sales sequences) → "Other".
 export const OUTREACH_WORKSTREAM_ORDER = [
   'Historic Data Reactivation',
   'Outbound Prospecting · SoPro',
   'Outbound Prospecting · Microsoft TUM',
+  'Outbound Prospecting · Samsung Knox',
   'Other sequences',
 ]
 export function outreachWorkstream(name) {
@@ -2687,12 +2694,13 @@ export function outreachWorkstream(name) {
   if (/^cwsi secure .*outbound/.test(n)) return 'Historic Data Reactivation'
   if (/^cwsi - sopro/.test(n)) return 'Outbound Prospecting · SoPro'
   if (/^cwsi - microsoft/.test(n)) return 'Outbound Prospecting · Microsoft TUM'
+  if (/^cwsi - samsung knox/.test(n)) return 'Outbound Prospecting · Samsung Knox'
   return 'Other sequences'
 }
 
 // OR4 — Margot: "this view should ONLY include the marketing sequences we set up together:
-// Workstream 3, Microsoft TUM, and SoPro. The sales sequences should be excluded." So a
-// marketing sequence is exactly one of the three workstreams above; everything else (events,
+// Workstream 3, Microsoft TUM, and SoPro. The sales sequences should be excluded." Samsung Knox
+// joined as a fourth on 4 Nov 2026. So a marketing sequence is exactly one of the workstreams above; everything else (events,
 // campaigns, one-off account/sales sequences) is excluded from the marketing-only view.
 export function isMarketingSequence(name) { return outreachWorkstream(name) !== 'Other sequences' }
 // The rep (seller) a systematic sequence belongs to — the FINAL " - ..." segment of
@@ -2725,6 +2733,8 @@ export function outreachProduct(name) {
   }
   m = n.match(/^CWSI Secure\s+(AI|Data|Endpoints|Identity|Operations)\s+Outbound/i)
   if (m) return 'Secure ' + m[1]
+  // Knox: one sequence per region ("CWSI - Samsung Knox UKI"); the region is its own column.
+  if (/^CWSI - Samsung Knox\b/i.test(n)) return 'Samsung Knox'
   return null
 }
 
@@ -2978,7 +2988,7 @@ export async function getOutreach(filters = {}) {
 //     is on; a match here is correlation, not causation (over-attributes).
 // A single meeting can match MANY sequences, so per-sequence counts overlap and do
 // NOT sum to the tier totals — every tier count is DISTINCT meetings.
-const OUTREACH_OUTBOUND_RE = /^cwsi - sopro|^cwsi - microsoft|^cwsi secure .*outbound/i
+const OUTREACH_OUTBOUND_RE = /^cwsi - sopro|^cwsi - microsoft|^cwsi secure .*outbound|^cwsi - samsung knox/i
 const OUTREACH_BROADCAST_RE = /monthly update|^cw monthly|^follow-up manual/i
 export function outreachSeqCategory(name) {
   const n = name || ''

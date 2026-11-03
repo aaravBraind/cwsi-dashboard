@@ -18,8 +18,9 @@ const regionLabel = (rc) => REGION_LABEL[rc] || rc || 'Unassigned'
 export default function Outreach() {
   // Practice area is page-local (pillar lives only in this feed, not globally).
   const [workstream, setWorkstream] = useState(null) // OR2: Type of Outreach filter
-  // Margot (20 Jul): this page is ONLY about the 3 marketing workstreams (Historic Data
-  // Reactivation / SoPro / Microsoft TUM) — sales & one-off sequences are always excluded.
+  // Margot (20 Jul): this page is ONLY about the marketing workstreams (Historic Data
+  // Reactivation / SoPro / Microsoft TUM, plus Samsung Knox from 4 Nov) — sales & one-off
+  // sequences are always excluded.
   // Hard-locked marketing-only (the "All sequences" toggle was removed).
   const q = useOutreach(workstream, true)
   const mtg = useOutreachAttributedMeetings(true, workstream) // follows the Type of Outreach filter
@@ -46,21 +47,23 @@ export default function Outreach() {
           snapshot</strong> (not a daily trend); <strong>region</strong> scopes them. <strong>Meetings booked</strong>{' '}
           count only where the person <strong>replied to the outreach</strong> and met soon after; <strong>opportunities</strong>{' '}
           count only where Salesforce links the deal to one of the <strong>Outreach campaigns</strong>. This page reports on the{' '}
-          <strong>three marketing workstreams only</strong> — Historic Data Reactivation, Outbound Prospecting · SoPro,
-          and Outbound Prospecting · Microsoft TUM; sales &amp; one-off account sequences are excluded throughout.
+          <strong>four marketing workstreams only</strong> — Historic Data Reactivation, Outbound Prospecting · SoPro,
+          Outbound Prospecting · Microsoft TUM, and Outbound Prospecting · Samsung Knox; sales &amp; one-off account
+          sequences are excluded throughout.
         </div>
       </div>
 
-      {/* Filter — Type of Outreach (the 3 marketing workstreams). The "Sequence set" toggle was
+      {/* Filter — Type of Outreach (the 4 marketing workstreams). The "Sequence set" toggle was
           removed (Margot 20 Jul): the page is always marketing-only, so there's nothing to toggle. */}
       <div className="filters">
-        <div className="filter" title="Filter by workstream (Type of Outreach) — the three marketing workstreams: Historic Data Reactivation, Outbound Prospecting · SoPro, and Outbound Prospecting · Microsoft TUM.">
+        <div className="filter" title="Filter by workstream (Type of Outreach) — the four marketing workstreams: Historic Data Reactivation, Outbound Prospecting · SoPro, Outbound Prospecting · Microsoft TUM, and Outbound Prospecting · Samsung Knox.">
           <span className="label">Type of Outreach</span>
           <select value={workstream ?? 'all'} onChange={(e) => setWorkstream(e.target.value === 'all' ? null : e.target.value)}>
             <option value="all">All workstreams</option>
             <option value="Historic Data Reactivation">Historic Data Reactivation</option>
             <option value="Outbound Prospecting · SoPro">Outbound Prospecting · SoPro</option>
             <option value="Outbound Prospecting · Microsoft TUM">Outbound Prospecting · Microsoft TUM</option>
+            <option value="Outbound Prospecting · Samsung Knox">Outbound Prospecting · Samsung Knox</option>
           </select>
         </div>
       </div>
@@ -97,7 +100,7 @@ function Body({ data, meetings }) {
     <>
       {/* Scope + basis, stated where the questioned figures are read. The prospect and
           reply-rate counters are ALL-TIME per-sequence counters (the quarter pill does not
-          change them), cover the 3 marketing workstreams only, and the reply rate is per
+          change them), cover the 4 marketing workstreams only, and the reply rate is per
           PERSON — Outreach.io's own reporting is usually per EMAIL, which reads far lower. */}
       <div className="callout" style={{ marginBottom: 14 }}>
         <div className="callout-icn">
@@ -110,7 +113,7 @@ function Body({ data, meetings }) {
           — the sales engagement platform reports these as running per-sequence counters rather than
           dated activity{snapshotDate ? <>, as at <strong>{snapshotDate}</strong></> : null}, so they
           cannot honestly be cut by quarter. Where a figure is lifetime it says so beside it.
-          They cover the <strong>three marketing workstreams only</strong>
+          They cover the <strong>four marketing workstreams only</strong>
           {seqCounts ? <> ({num(seqCounts.marketing)} of {num(seqCounts.total)} sequences in the account)</> : null}, so
           they are deliberately far smaller than the whole Outreach.io account — the sales and one-off account
           sequences are excluded on purpose. <strong>Open and reply rates are per email delivered</strong> — the same
@@ -274,7 +277,7 @@ function Body({ data, meetings }) {
               {marketingOnly && seqCounts
                 ? <><strong>{num(seqCounts.marketing)} marketing sequences</strong> of {num(seqCounts.total)} total · </>
                 : <>All {num(seqCounts?.total)} sequences · </>}
-              the three marketing workstreams (Historic Data Reactivation · Outbound Prospecting SoPro / Microsoft TUM) → region → product / flow
+              the four marketing workstreams (Historic Data Reactivation · Outbound Prospecting SoPro / Microsoft TUM / Samsung Knox) → region → product / flow
             </div>
           </div>
           <span className="chip blue">{num(kpis.totalSequences)} sequences</span>
@@ -336,8 +339,9 @@ function Body({ data, meetings }) {
           Outreach snapshot; <strong>Meetings booked</strong> come from Salesforce and count only people who replied to the
           outreach; <strong>Created Opportunities / Closed Won</strong> are the deals Salesforce links to the Outreach
           campaigns. <strong>Sequence set:</strong> per your
-          feedback this view shows <strong>only the three marketing workstreams</strong> — Historic Data Reactivation,
-          Outbound Prospecting · SoPro, and Outbound Prospecting · Microsoft TUM — with sales &amp;
+          feedback this view shows <strong>only the marketing workstreams</strong> — Historic Data Reactivation,
+          Outbound Prospecting · SoPro, Outbound Prospecting · Microsoft TUM, and (from 4 Nov 2026) Outbound
+          Prospecting · Samsung Knox — with sales &amp;
           one-off account sequences excluded throughout.
         </div>
       </div>
