@@ -2803,17 +2803,28 @@ export async function getOutreach(filters = {}) {
   // Scoped to the SAME sequences as the rows above (marketing workstreams / workstream filter),
   // which the standalone step read does not do.
   const seqIds = rows.map((r) => r.sequence_id).filter(Boolean)
+  // Every other sequence in the account (events, webinars, newsletters, one-off sales
+  // sequences). Listed for completeness under "Other sequences" at the foot of the workstream
+  // table (4 Nov 2026) — NEVER folded into the marketing KPIs, funnel, meetings or opps above.
+  // Only shown on the all-workstreams view; a workstream filter narrows to that workstream.
+  const otherRows = marketingOnly && !filters.workstream
+    ? allRows.filter((r) => !isMarketingSequence(r.sequence_name))
+    : []
+  const otherIds = otherRows.map((r) => r.sequence_id).filter(Boolean)
   let emailBasis = null
   const emailBySeq = new Map() // sequence_id → {delivered, opens, replies} (email steps only)
-  if (seqIds.length) {
+  if (seqIds.length || otherIds.length) {
     const stepRows = await fetchAll(
       () => supabase
         .from('v_outreach_step_current')
         .select('id,sequence_id,step_type,delivered,opens,clicks,replies,bounces,opt_outs')
-        .in('sequence_id', seqIds),
+        .in('sequence_id', [...seqIds, ...otherIds]),
       ['id'],
     )
-    const emailRows = stepRows.filter((r) => isEmailStep(r.step_type))
+    // Per-sequence email stats cover BOTH sets; the page-level basis covers the marketing set only.
+    const inScope = new Set(seqIds.map(String))
+    const allEmailRows = stepRows.filter((r) => isEmailStep(r.step_type))
+    const emailRows = allEmailRows.filter((r) => inScope.has(String(r.sequence_id)))
     const delivered = sum(emailRows, 'delivered')
     emailBasis = {
       delivered,
@@ -2831,7 +2842,7 @@ export async function getOutreach(filters = {}) {
     }
     // Per-sequence email stats so product/cluster and seller rows can show per-email rates
     // (the per-person open rate on those rows is what produced the >100% readings).
-    for (const r of emailRows) {
+    for (const r of allEmailRows) {
       if (!r.sequence_id) continue
       if (!emailBySeq.has(r.sequence_id)) emailBySeq.set(r.sequence_id, { delivered: 0, opens: 0, replies: 0 })
       const x = emailBySeq.get(r.sequence_id)
@@ -2889,8 +2900,7 @@ export async function getOutreach(filters = {}) {
 
   // OR7/OR8 — group by workstream (with product + region per sequence). Provisional labels.
   const byWs = groupBy(rows, (r) => outreachWorkstream(r.sequence_name))
-  const workstreams = OUTREACH_WORKSTREAM_ORDER.filter((w) => byWs.has(w)).map((ws) => {
-    const rs = byWs.get(ws)
+  const buildWorkstreamGroup = (ws, rs) => {
     // aggregate by (product/flow × region) — collapses the same product across reps
     const agg = new Map()
     for (const r of rs) {
@@ -2913,7 +2923,14 @@ export async function getOutreach(filters = {}) {
       // show only product×region rows that actually contacted prospects (drops empty flows)
       rows: [...agg.values()].filter((r) => r.prospects > 0).sort((a, b) => b.prospects - a.prospects),
     }
-  }).filter((g) => g.rows.length > 0) // drop a workstream entirely if it has no active flows in scope
+  }
+  const workstreams = OUTREACH_WORKSTREAM_ORDER.filter((w) => byWs.has(w))
+    .map((ws) => buildWorkstreamGroup(ws, byWs.get(ws)))
+    .filter((g) => g.rows.length > 0) // drop a workstream entirely if it has no active flows in scope
+  const otherGroup = otherRows.length ? buildWorkstreamGroup('Other sequences', otherRows) : null
+  const otherSequences = otherGroup && otherGroup.rows.length > 0
+    ? { ...otherGroup, createdCount: otherRows.length }
+    : null
 
   // SELLER performance — read from v_outreach_seller (24 Aug rebuild).
   //
@@ -2965,6 +2982,7 @@ export async function getOutreach(filters = {}) {
     funnel: { prospects, opens: kpis.opens, clicks: kpis.clicks, replies: kpis.replies },
     groups,
     workstreams,
+    otherSequences, // non-marketing sequences, engagement only — listed below the marketing total
     pillarCoverage,
     marketingOnly,
     seqCounts: { marketing: marketingCount, total: allRows.length }, // OR4: shown vs all

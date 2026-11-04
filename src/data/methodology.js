@@ -257,7 +257,7 @@ export const METHODOLOGY = {
     source: 'Outreach.io sequence snapshot.',
     calc: 'Distinct prospects across the sequences in scope (cumulative lifetime snapshot, filtered to the selected region).',
     caveat:
-      'This is an ALL-TIME figure, not a quarter figure — the quarter pill does not change it, because Outreach.io gives us running per-sequence counters rather than dated activity. The date it was last refreshed is shown on the page. It covers the four marketing workstreams only (Historic Data Reactivation, SoPro, Microsoft TUM and, from 4 Nov 2026, Samsung Knox), so it is deliberately much smaller than the whole Outreach.io account: the sales and one-off account sequences hold roughly ten times as many prospects and are excluded here on purpose.',
+      'This is an ALL-TIME figure, not a quarter figure — the quarter pill does not change it, because Outreach.io gives us running per-sequence counters rather than dated activity. The date it was last refreshed is shown on the page. It covers the four marketing workstreams only (Historic Data Reactivation, SoPro, Microsoft TUM and, from 4 Nov 2026, Samsung Knox), so it is deliberately smaller than the whole Outreach.io account: the other sequences (events, webinars, newsletters and one-off sales sequences) are excluded here on purpose, and are listed separately under “Other sequences” in the workstream table for reference.',
   },
   outreachReplyRate: {
     label: 'Reply rate',

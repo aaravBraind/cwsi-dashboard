@@ -48,8 +48,9 @@ export default function Outreach() {
           count only where the person <strong>replied to the outreach</strong> and met soon after; <strong>opportunities</strong>{' '}
           count only where Salesforce links the deal to one of the <strong>Outreach campaigns</strong>. This page reports on the{' '}
           <strong>four marketing workstreams only</strong> — Historic Data Reactivation, Outbound Prospecting · SoPro,
-          Outbound Prospecting · Microsoft TUM, and Outbound Prospecting · Samsung Knox; sales &amp; one-off account
-          sequences are excluded throughout.
+          Outbound Prospecting · Microsoft TUM, and Outbound Prospecting · Samsung Knox. Every other sequence in the
+          account (events, webinars, newsletters, one-off sales sequences) is listed separately under{' '}
+          <strong>Other sequences</strong> in the workstream table and is not counted in the figures.
         </div>
       </div>
 
@@ -79,7 +80,7 @@ export default function Outreach() {
 const MEETINGS_TARGET = 100 // Paul's Q2 outbound-generated meetings target (24 Apr call)
 
 function Body({ data, meetings }) {
-  const { kpis, workstreams, sellers, seqCounts, marketingOnly, snapshotDate } = data
+  const { kpis, workstreams, otherSequences, sellers, seqCounts, marketingOnly, snapshotDate } = data
   const su = data.sequenceUsage // created vs ever-used vs live-now (prospect-level, not "enabled")
   const eb = data.emailBasis // replies/opens per email delivered — the PRIMARY basis (W3)
   const outbound = meetings?.tiers?.outbound ?? null
@@ -116,7 +117,7 @@ function Body({ data, meetings }) {
           They cover the <strong>four marketing workstreams only</strong>
           {seqCounts ? <> ({num(seqCounts.marketing)} of {num(seqCounts.total)} sequences in the account)</> : null}, so
           they are deliberately far smaller than the whole Outreach.io account — the sales and one-off account
-          sequences are excluded on purpose. <strong>Open and reply rates are per email delivered</strong> — the same
+          sequences are excluded on purpose (they are listed separately under <strong>Other sequences</strong> in the workstream table). <strong>Open and reply rates are per email delivered</strong> — the same
           basis Outreach.io's own reports use, and one that can never read above 100%. The per-person rate
           (replies ÷ prospects, which reads higher because a cadence sends several emails to each person) is kept as
           the smaller secondary line. <strong>Meetings</strong> are credited only when the person was emailed by the
@@ -299,7 +300,7 @@ function Body({ data, meetings }) {
             <tbody>
               {workstreams.map((g) => <WorkstreamGroup key={g.workstream} g={g} attrFor={attrFor} opps={meetings?.oppByWorkstream?.[g.workstream]} />)}
               <tr className="total">
-                <td>Total · {num(kpis.totalSequences)} sequences</td>
+                <td>{otherSequences ? 'Marketing total' : 'Total'} · {num(kpis.totalSequences)} sequences</td>
                 <td className="r mono">{num(kpis.prospects)}</td>
                 <td className="r mono">{eb ? num(eb.delivered) : '—'}</td>
                 <td className="r mono">{eb && eb.delivered > 0 ? ratePct(eb.openRate, 0) : 'n/a'}</td>
@@ -308,6 +309,13 @@ function Body({ data, meetings }) {
                 <td className="r mono">{meetings?.oppTiers?.outbound?.createdOpps ? num(meetings.oppTiers.outbound.createdOpps) : '—'}</td>
                 <td className="r mono">{meetings?.oppTiers?.outbound && !isNA(meetings.oppTiers.outbound.won) ? eur(meetings.oppTiers.outbound.won) : '—'}</td>
               </tr>
+              {otherSequences && (
+                <>
+                  <WorkstreamGroup g={otherSequences} attrFor={() => ({})} collapsible
+                    note="events, webinars, newsletters and one-off sales sequences · engagement only, not in the figures above" />
+                  <AllSequencesTotal marketing={{ sequences: kpis.totalSequences, prospects: kpis.prospects, ...(eb || {}) }} other={otherSequences} />
+                </>
+              )}
             </tbody>
           </table>
           <div className="panel-note" style={{ padding: '8px 12px 12px', fontSize: 12, opacity: 0.7 }}>
@@ -316,6 +324,14 @@ function Body({ data, meetings }) {
             shown on each workstream's subtotal line, not on the product rows. A meeting can involve prospects from several
             sequence groups, so the meetings column can overlap across rows — the{' '}
             <strong>Total row shows the de-duplicated truth</strong>, counting each meeting and deal once.
+            {otherSequences && (
+              <>
+                {' '}<strong>Other sequences</strong> lists every remaining sequence in the Outreach account — events,
+                webinars, newsletters and one-off sales sequences — so the whole account can be seen in one place. They
+                are shown below the marketing total and are <strong>not</strong> counted in the headline figures,
+                meetings or opportunities on this page.
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -341,8 +357,8 @@ function Body({ data, meetings }) {
           campaigns. <strong>Sequence set:</strong> per your
           feedback this view shows <strong>only the marketing workstreams</strong> — Historic Data Reactivation,
           Outbound Prospecting · SoPro, Outbound Prospecting · Microsoft TUM, and (from 4 Nov 2026) Outbound
-          Prospecting · Samsung Knox — with sales &amp;
-          one-off account sequences excluded throughout.
+          Prospecting · Samsung Knox. All other sequences are listed under <strong>Other sequences</strong> at the
+          foot of the workstream table for reference only; they are excluded from every headline figure.
         </div>
       </div>
     </>
@@ -355,7 +371,8 @@ function Body({ data, meetings }) {
 const rowOpenPct = (r) => (r.delivered > 0 ? `${Math.min(r.emailOpens / r.delivered, 1) * 100 < 100 ? (Math.min(r.emailOpens / r.delivered, 1) * 100).toFixed(0) : '100'}%` : 'n/a')
 const rowReplyPct = (r) => (r.delivered > 0 ? `${((r.emailReplies / r.delivered) * 100).toFixed(1)}%` : 'n/a')
 
-function WorkstreamGroup({ g, attrFor, opps }) {
+function WorkstreamGroup({ g, attrFor, opps, collapsible = false, note = null }) {
+  const [open, setOpen] = useState(!collapsible)
   const sub = g.subtotal
   const subEmail = g.rows.reduce((a, r) => ({ delivered: a.delivered + (r.delivered || 0), emailOpens: a.emailOpens + (r.emailOpens || 0), emailReplies: a.emailReplies + (r.emailReplies || 0) }), { delivered: 0, emailOpens: 0, emailReplies: 0 })
   const subAttr = attrFor(g.rows.flatMap((r) => r.sequenceNames || []))
@@ -372,8 +389,19 @@ function WorkstreamGroup({ g, attrFor, opps }) {
     .sort((a, b) => b.prospects - a.prospects)
   return (
     <>
-      <tr className="cat"><td colSpan={8}>{g.workstream} · {num(sub.sequences)} sequences</td></tr>
-      {regionGroups.map((rg) => (
+      <tr className="cat">
+        <td colSpan={8}>
+          {g.workstream} · {num(sub.sequences)} sequences
+          {note ? <span style={{ fontWeight: 400, opacity: 0.7 }}> · {note}</span> : null}
+          {collapsible && (
+            <button type="button" onClick={() => setOpen((o) => !o)}
+              style={{ marginLeft: 10, font: 'inherit', fontSize: 12, fontWeight: 600, background: 'none', border: 0, padding: 0, color: 'var(--accent, #2563eb)', cursor: 'pointer' }}>
+              {open ? 'Hide' : `Show ${num(g.rows.length)} sequences`}
+            </button>
+          )}
+        </td>
+      </tr>
+      {open && regionGroups.map((rg) => (
         <Fragment key={rg.region}>
           <tr>
             <td colSpan={8} style={{ paddingLeft: 22, fontWeight: 600, opacity: 0.7, fontSize: 12, textTransform: 'uppercase', letterSpacing: '.04em' }}>
@@ -398,7 +426,7 @@ function WorkstreamGroup({ g, attrFor, opps }) {
         </Fragment>
       ))}
       <tr className="total">
-        <td>subtotal</td>
+        <td>{collapsible ? `${g.workstream} subtotal` : 'subtotal'}</td>
         <td className="r mono">{num(sub.prospects)}</td>
         <td className="r mono">{subEmail.delivered > 0 ? num(subEmail.delivered) : '—'}</td>
         <td className="r mono">{rowOpenPct(subEmail)}</td>
@@ -408,6 +436,30 @@ function WorkstreamGroup({ g, attrFor, opps }) {
         <td className="r mono">{opps?.won ? eur(opps.won) : '—'}</td>
       </tr>
     </>
+  )
+}
+
+// Whole-account line under the "Other sequences" group: marketing + other, engagement only.
+// Meetings / opportunities stay on the marketing total — they are credited to the marketing
+// workstreams only, so an account-wide figure would mix two bases.
+function AllSequencesTotal({ marketing, other }) {
+  const otherEmail = other.rows.reduce((a, r) => ({ delivered: a.delivered + (r.delivered || 0), emailOpens: a.emailOpens + (r.emailOpens || 0), emailReplies: a.emailReplies + (r.emailReplies || 0) }), { delivered: 0, emailOpens: 0, emailReplies: 0 })
+  const all = {
+    delivered: (marketing.delivered || 0) + otherEmail.delivered,
+    emailOpens: (marketing.opens || 0) + otherEmail.emailOpens,
+    emailReplies: (marketing.replies || 0) + otherEmail.emailReplies,
+  }
+  return (
+    <tr className="total">
+      <td>All sequences · {num((marketing.sequences || 0) + (other.subtotal.sequences || 0))} sequences</td>
+      <td className="r mono">{num((marketing.prospects || 0) + (other.subtotal.prospects || 0))}</td>
+      <td className="r mono">{all.delivered > 0 ? num(all.delivered) : '—'}</td>
+      <td className="r mono">{rowOpenPct(all)}</td>
+      <td className="r mono">{rowReplyPct(all)}</td>
+      <td className="r mono">—</td>
+      <td className="r mono">—</td>
+      <td className="r mono">—</td>
+    </tr>
   )
 }
 
