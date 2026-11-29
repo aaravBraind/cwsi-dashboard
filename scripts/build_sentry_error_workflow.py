@@ -198,22 +198,21 @@ def put_settings(wf_id, error_workflow, backup_dir=None, expect_current=(None,))
         os.makedirs(backup_dir, exist_ok=True)
         with open(os.path.join(backup_dir, f"{wf_id}.json"), "w") as f:
             json.dump(cur, f, indent=1)
-    have = (cur.get("settings") or {}).get("errorWorkflow")
+    have = (cur.get("settings") or {}).get("errorWorkflow") or None
     if have not in expect_current:
         raise RuntimeError(f"{wf_id} ({cur['name']}): errorWorkflow is {have!r}, expected one of {expect_current}; skipped")
     if cur.get("versionId") != cur.get("activeVersionId") and cur.get("active"):
         raise RuntimeError(f"{wf_id} ({cur['name']}) has an unpublished draft; skipped so it is not released")
     settings = {k: v for k, v in (cur.get("settings") or {}).items() if k in API_SETTINGS}
-    if error_workflow:
-        settings["errorWorkflow"] = error_workflow
-    else:
-        settings.pop("errorWorkflow", None)
+    # The API merges settings: leaving errorWorkflow out keeps the old value, null is rejected,
+    # and "" clears it.
+    settings["errorWorkflow"] = error_workflow or ""
     body = {"name": cur["name"], "nodes": cur["nodes"], "connections": cur["connections"],
             "settings": settings, "staticData": cur.get("staticData")}
     call("PUT", f"workflows/{wf_id}", body)
     after = call("GET", f"workflows/{wf_id}")
     problems = [k for k in ("active", "nodes", "connections", "staticData") if after.get(k) != cur.get(k)]
-    if (after.get("settings") or {}).get("errorWorkflow") != (error_workflow or None):
+    if ((after.get("settings") or {}).get("errorWorkflow") or None) != (error_workflow or None):
         problems.append("errorWorkflow not saved")
     return cur, after, problems
 
