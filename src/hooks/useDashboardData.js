@@ -68,6 +68,7 @@ export function useKpiTargets() {
 export function useUpdateKpiTarget() {
   const qc = useQueryClient()
   return useMutation({
+    mutationKey: ['kpi-target-save'],
     mutationFn: ({ kpiKey, period, value }) => updateKpiTarget(kpiKey, period, value),
     // Refresh both the target register (KPI Tracker + Overview read it) and the
     // board pack (which bakes targets into its computed figure set) so a target
@@ -99,6 +100,7 @@ export function useKpiManual() {
 export function useUpdateKpiManual() {
   const qc = useQueryClient()
   return useMutation({
+    mutationKey: ['kpi-manual-save'],
     mutationFn: (args) => upsertKpiManual(args),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kpi-manual'] }),
   })
@@ -161,6 +163,7 @@ export function useCampaignOverrides() {
 export function useUpdateCampaignOverride() {
   const qc = useQueryClient()
   return useMutation({
+    mutationKey: ['campaign-override-save'],
     mutationFn: ({ campaignKey, field, value }) => upsertCampaignOverride(campaignKey, field, value),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['campaign-overrides'] })

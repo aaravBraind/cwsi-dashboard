@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react'
 import { supabase } from '../lib/supabaseClient'
+import { setSentryUser } from '../lib/sentry'
 
 // Session state for the whole app. `loading` is true only until the initial
 // session is resolved (from storage); after that the gate in App decides
@@ -26,6 +27,12 @@ export function AuthProvider({ children }) {
       sub.subscription.unsubscribe()
     }
   }, [])
+
+  // Error reports carry the signed-in staff email (only that), cleared on sign-out.
+  const email = session?.user?.email ?? null
+  useEffect(() => {
+    setSentryUser(email)
+  }, [email])
 
   const signIn = useCallback(
     (email, password) => supabase.auth.signInWithPassword({ email, password }),

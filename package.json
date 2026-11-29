@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@sentry/react": "^11.20.0",
     "@supabase/supabase-js": "^2.45.0",
     "@tanstack/react-query": "^5.51.0",
     "jspdf": "^4.2.1",
@@ -19,6 +20,7 @@
     "write-excel-file": "^4.1.1"
   },
   "devDependencies": {
+    "@sentry/vite-plugin": "^11.20.0",
     "@vitejs/plugin-react": "^4.3.1",
     "vite": "^5.4.0"
   }

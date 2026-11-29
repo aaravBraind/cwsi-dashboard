@@ -1,23 +1,52 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryCache, MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { initSentry, onQueryError, onMutationError, SentryErrorBoundary } from './lib/sentry'
 import { AuthProvider } from './auth/AuthContext'
 import { FilterProvider } from './filters/FilterContext'
 import App from './App'
 import './styles.css'
 
+// First, so start-up errors are reported too.
+initSentry()
+
 const queryClient = new QueryClient({
+  // Every failed data load / save is reported once (after React Query's own retries).
+  queryCache: new QueryCache({ onError: onQueryError }),
+  mutationCache: new MutationCache({ onError: onMutationError }),
   defaultOptions: { queries: { refetchOnWindowFocus: false, staleTime: 60_000 } },
 })
 
+// Shown instead of a blank page if a page crashes while rendering.
+function CrashScreen({ eventId }) {
+  return (
+    <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 16, background: 'var(--bg)' }}>
+      <div className="panel" style={{ maxWidth: 440, padding: 28, textAlign: 'center' }}>
+        <h2 style={{ margin: '0 0 8px', color: 'var(--text)' }}>Something went wrong on this page</h2>
+        <p style={{ margin: '0 0 20px', color: 'var(--text-2)', lineHeight: 1.5 }}>
+          The problem has been reported automatically. Reloading usually fixes it.
+        </p>
+        <button className="btn primary" onClick={() => window.location.reload()}>Reload</button>
+        {eventId ? (
+          <p style={{ margin: '16px 0 0', fontSize: 12, color: 'var(--text-4)' }}>
+            Reference: {String(eventId).slice(0, 8)}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <FilterProvider>
-          <App />
-        </FilterProvider>
-      </AuthProvider>
-    </QueryClientProvider>
+    <SentryErrorBoundary fallback={({ eventId }) => <CrashScreen eventId={eventId} />}>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <FilterProvider>
+            <App />
+          </FilterProvider>
+        </AuthProvider>
+      </QueryClientProvider>
+    </SentryErrorBoundary>
   </React.StrictMode>
 )

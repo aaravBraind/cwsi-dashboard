@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useFilters } from '../../filters/FilterContext'
 import { REGIONS, QUARTER_PILLS } from '../../data/constants'
 import { I } from '../icons'
+import { reportError } from '../../lib/sentry'
 
 // The exporter module is loaded ON DEMAND — only when the user actually triggers an
 // export — keeping the report builders out of the initial dashboard bundle.
@@ -100,6 +101,7 @@ function ExportDialog({ report, title, format, defaultRegion, defaultQuarter, on
       await runExport({ report, format, region, quarter, onProgress: (d, t) => setProg({ d, t }) })
       onClose()
     } catch (e) {
+      reportError('export', `${report}-${format}`, e, { tags: { region, quarter } })
       setErr(e?.message || 'Export failed — please try again.')
       setBusy(false)
       setProg(null)
