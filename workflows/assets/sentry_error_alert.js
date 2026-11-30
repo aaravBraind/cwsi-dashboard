@@ -134,7 +134,7 @@ const envelope = [
   JSON.stringify(event),
 ].join('\n') + '\n';
 const sentryUrl = `https://${SENTRY.host}/api/${SENTRY.projectId}/envelope/?sentry_key=${SENTRY.key}&sentry_version=7&sentry_client=n8n-error-workflow%2F1.0`;
-const sentryEventUrl = `https://${SENTRY.org}.sentry.io/projects/${SENTRY.project}/events/${eventId}/`;
+const sentryEventUrl = `https://${SENTRY.org}.sentry.io/organizations/${SENTRY.org}/projects/${SENTRY.project}/events/${eventId}/`;
 
 // Slack: posted for every failed run, no grouping.
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
