@@ -1,4 +1,5 @@
 import { I } from './icons'
+import { useRaiseRequest, useSupportRequests } from './RaiseRequest'
 
 const NAV = [
   { group: 'Performance' },
@@ -20,9 +21,16 @@ const NAV = [
   { page: 'board', label: 'Board Pack', icon: I.board },
   { page: 'salesforce', label: 'Salesforce Sync', icon: I.box },
   { page: 'export', label: 'Export', icon: I.download },
+  // Badge = open tickets, filled in below from the live list.
+  { page: 'requests', label: 'Requests', icon: I.inbox },
 ]
 
 export default function Sidebar({ active, onNavigate }) {
+  const { openRaiseRequest } = useRaiseRequest()
+  const { items } = useSupportRequests()
+  const openCount = items.filter((r) => r.status === 'open').length
+  const badgeFor = (item) =>
+    item.page === 'requests' ? (openCount ? { kind: 'num', text: String(openCount) } : null) : item.badge
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -44,6 +52,7 @@ export default function Sidebar({ active, onNavigate }) {
         {NAV.map((item, i) => {
           if (item.group) return <div className="nav-label" key={`g${i}`}>{item.group}</div>
           if (item.divider) return <div className="nav-divider" key={`d${i}`} />
+          const badge = badgeFor(item)
           return (
             <div
               key={item.page}
@@ -54,13 +63,21 @@ export default function Sidebar({ active, onNavigate }) {
                 <svg className="icon" viewBox="0 0 24 24">{item.icon}</svg>
               </span>
               <span>{item.label}</span>
-              {item.badge && (
-                <span className={`nav-badge ${item.badge.kind}`}>{item.badge.text}</span>
-              )}
+              {badge && <span className={`nav-badge ${badge.kind}`}>{badge.text}</span>}
             </div>
           )
         })}
       </nav>
+
+      {/* Always here, at the foot of the sidebar: the Braind team gets it as a ticket. */}
+      <div className="sidebar-raise">
+        <button type="button" className="nav-item nav-raise" onClick={openRaiseRequest}>
+          <span className="nav-icon">
+            <svg className="icon" viewBox="0 0 24 24">{I.lifebuoy}</svg>
+          </span>
+          <span>Raise a request</span>
+        </button>
+      </div>
 
       <div className="sidebar-foot">
         <div className="live-dot" />

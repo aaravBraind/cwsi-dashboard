@@ -54,6 +54,8 @@ const IMPACT = {
   '3FWxU4yvsGGsLPvZ': OUTREACH_REPORT,
   '8Iqj4ddbaIiDGb23': EMAIL,
   'SRlDrWvPMl8pV886': EMAIL,
+  'uB0JSYwTGuEU7ATk': 'A "Raise a request" ticket did not fully reach Slack (it is saved on the Requests page; see slack_error on the ticket), or its screenshots missed the thread.',
+  '8RJvlUz2Q7ESXtoK': 'A Requests page action (Mark fixed / Not planned / Reopen / Delete) failed for whoever clicked it; they saw "Couldn\'t save that".',
 };
 // ----------------------------------------------------------------------------------------------
 

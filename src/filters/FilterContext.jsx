@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, useState } from 'react'
+import { parseLocation } from '../lib/appLocation'
 
 // Holds the active filter scope shared across the whole dashboard.
 //   region:   'all' | 'UKI' | 'BeLux' | 'NL'        (topbar tabs)
@@ -20,7 +21,12 @@ const DEFAULTS = {
 }
 
 export function FilterProvider({ children }) {
-  const [filters, setFilters] = useState(DEFAULTS)
+  // A link like /?page=campaigns&region=UKI&quarter=q4 opens with those filters
+  // (App keeps the address bar in step as they change).
+  const [filters, setFilters] = useState(() => {
+    const { region, quarter } = parseLocation(window.location.search)
+    return { ...DEFAULTS, ...(region && { region }), ...(quarter && { quarter }) }
+  })
 
   const value = useMemo(() => {
     const setFilter = (key, val) => setFilters((f) => ({ ...f, [key]: val }))

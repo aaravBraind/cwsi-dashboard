@@ -1,0 +1,1265 @@
+{
+  "name": "CWSI Dashboard requests - raise",
+  "nodes": [
+    {
+      "id": "f18d7994-f146-55c7-aeec-81cd59fec985",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cwsi-raise-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "27264dc2-4568-5e31-adcd-51f6b9ab3d10"
+    },
+    {
+      "id": "0c2b90bb-35a5-55be-9328-809357cd961c",
+      "name": "Check Form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// \"Raise a request\" (supabase/migrations/20261206000000_support_requests.sql):\n// the logic shared by the two n8n workflows built by\n// scripts/build_support_request_workflows.py. The builder pastes this file at\n// the top of their Code nodes, which then call SR.<function>.\n//\n//   CWSI Dashboard requests - raise    the form \u2192 support_requests row \u2192 Slack\n//   CWSI Dashboard requests - manage   Requests page: status / delete\n//\n// Plain JavaScript with no imports, so scripts/test-raise-request.mjs can load\n// it too. Slack posts go out as \"CWSI Dashboard requests\" through n8n's Slack\n// credential (\"Slack account 2\", the n8n.cloud bot) to #int-cwsi-mktg-dashboard.\n//\n// No buttons in Slack (decided 6 Dec 2026): tickets are closed on the\n// dashboard's Requests page and the Slack message is redrawn to match.\nconst SR = (() => {\n  const APP_URL = \"https://cwsisecurity.braind.io\";\n  const CHANNEL = \"C0AU0PB8HCM\"; // #int-cwsi-mktg-dashboard\n  const BOT_NAME = \"CWSI Dashboard requests\";\n  const BOT_ICON = \":inbox_tray:\";\n  const BUCKET = \"request-screenshots\";\n  const APP_NAME = \"CWSI Dashboard\";\n\n  const TYPE_LABEL = { bug: \"Something's wrong\", change: \"Change something\", idea: \"New idea\" };\n  const TYPE_EMOJI = { bug: \":red_circle:\", change: \":pencil2:\", idea: \":bulb:\" };\n  const URGENCY_LABEL = { today: \"Today\", week: \"This week\", whenever: \"When possible\" };\n  const STATUSES = [\"open\", \"fixed\", \"wont_do\"];\n\n  const MAX = { problem: 2000, wanted: 2000, example: 500, imageBytes: 5 * 1024 * 1024, images: 5 };\n  const IMAGE_TYPES = [\"image/png\", \"image/jpeg\", \"image/webp\"];\n\n  const SEND_FAILED = \"Couldn't send your request. Please try again; if it keeps failing, email the Braind team.\";\n\n  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);\n  const str = (v, max) => (typeof v === \"string\" ? v.trim().slice(0, max) : \"\");\n  const isUuid = (v) => typeof v === \"string\" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);\n\n  /** \"margot.vanlaet@x\" \u2192 \"Margot Vanlaet\"; the same rule as the dashboard's userDisplayName. */\n  function nameFromEmail(email) {\n    return String(email)\n      .split(\"@\")[0]\n      .split(/[._-]/)\n      .filter(Boolean)\n      .map((p) => p[0].toUpperCase() + p.slice(1))\n      .join(\" \");\n  }\n\n  /** Who is raising it, from a GoTrue user: full name, else name, else from the email. */\n  function reporterName(user) {\n    const meta = (user && user.user_metadata) || {};\n    if (typeof meta.full_name === \"string\" && meta.full_name.trim()) return meta.full_name.trim();\n    if (typeof meta.name === \"string\" && meta.name.trim()) return meta.name.trim();\n    return user && user.email ? nameFromEmail(user.email) : null;\n  }\n\n  /**\n   * Checks the form again on the server (the browser checks first, for clear\n   * messages). `files` is [{ key, mimeType, size, fileName }].\n   * Returns { error } or { form }.\n   */\n  function checkForm(payloadText, files) {\n    let p;\n    try {\n      p = JSON.parse(String(payloadText || \"{}\"));\n    } catch {\n      return { error: \"Bad request.\" };\n    }\n    if (!p || typeof p !== \"object\") return { error: \"Bad request.\" };\n    const problem = str(p.problem, MAX.problem + 1);\n    const wanted = str(p.wanted, MAX.wanted + 1);\n    const example = str(p.example, MAX.example + 1);\n    const error = !isUuid(p.request_id) ? \"Bad request.\"\n      : !has(TYPE_LABEL, String(p.type)) ? \"Choose what kind of request it is.\"\n      : !problem ? \"Describe the problem.\"\n      : problem.length > MAX.problem ? `\"What's the problem?\" is too long (max ${MAX.problem} characters).`\n      : !wanted ? \"Say what should happen instead.\"\n      : wanted.length > MAX.wanted ? `\"What should happen instead?\" is too long (max ${MAX.wanted} characters).`\n      : example.length > MAX.example ? `\"Example\" is too long (max ${MAX.example} characters).`\n      : !has(URGENCY_LABEL, String(p.urgency)) ? \"Choose how urgent it is.\"\n      : files.length > MAX.images ? `Attach at most ${MAX.images} screenshots.`\n      : files.some((f) => !IMAGE_TYPES.includes(f.mimeType)) ? \"Screenshots must be PNG, JPG or WebP images.\"\n      : files.some((f) => !(f.size > 0) || f.size > MAX.imageBytes) ? \"Each screenshot must be 5 MB or smaller.\"\n      : null;\n    if (error) return { error };\n\n    // Where it was raised: an app path only (starts with one \"/\"), never a full URL.\n    const page = p.page && typeof p.page === \"object\" ? p.page : {};\n    const rawPath = str(page.path, 500);\n    const pagePath = rawPath.startsWith(\"/\") && !rawPath.startsWith(\"//\") && !rawPath.includes(\"\\\\\") ? rawPath : null;\n    const pageTitle = pagePath ? str(page.title, 200) || null : null;\n\n    const requestId = p.request_id.toLowerCase();\n    return {\n      form: {\n        request_id: requestId,\n        type: p.type,\n        problem,\n        wanted,\n        example: example || null,\n        urgency: p.urgency,\n        page_path: pagePath,\n        page_title: pageTitle,\n        // Private storage paths, in the order attached.\n        screenshots: files.map((f, i) => ({\n          key: f.key,\n          mimeType: f.mimeType,\n          size: f.size,\n          name: f.fileName || `screenshot-${i + 1}`,\n          path: `${requestId}/${i + 1}.${f.mimeType === \"image/jpeg\" ? \"jpg\" : f.mimeType.split(\"/\")[1]}`,\n        })),\n      },\n    };\n  }\n\n  /** Slack mrkdwn treats &, < and > as control characters. */\n  const esc = (s) => String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  const oneLine = (s) => String(s).replace(/\\s+/g, \" \").trim();\n  /** Each line as a Slack quote. */\n  const quote = (s) => esc(s).split(\"\\n\").map((l) => `>${l}`).join(\"\\n\");\n  /** A section's text is capped at 3000 characters by Slack. */\n  const cap = (s) => (s.length > 2990 ? `${s.slice(0, 2990)}\u2026` : s);\n  /** A link target can't hold \"|\" or \">\" in Slack mrkdwn. */\n  const linkTarget = (path) => `${APP_URL}${path}`.replace(/\\|/g, \"%7C\").replace(/>/g, \"%3E\");\n  const dublin = (iso) =>\n    new Date(iso).toLocaleString(\"en-IE\", { timeZone: \"Europe/Dublin\", dateStyle: \"medium\", timeStyle: \"short\" });\n\n  function statusLine(r) {\n    const by = r.status_changed_by ? ` by ${esc(oneLine(r.status_changed_by))}` : \"\";\n    const when = r.status_changed_at ? ` \u00b7 ${dublin(r.status_changed_at)}` : \"\";\n    const via = r.status_source ? ` (in ${r.status_source === \"slack\" ? \"Slack\" : \"the dashboard\"})` : \"\";\n    if (r.status === \"fixed\") return `:white_check_mark: *Fixed*${by}${when}${via}`;\n    if (r.status === \"wont_do\") return `:no_entry_sign: *Not planned*${by}${when}${via}`;\n    return r.status_changed_at ? `:large_yellow_circle: *Open* \u00b7 reopened${by}${when}${via}` : \":large_yellow_circle: *Open*\";\n  }\n\n  /** A ticket's Slack message from its support_requests row: `text` for notifications, `blocks` for the channel. */\n  function requestMessage(r) {\n    const reporter = esc(oneLine(r.reporter_name || r.reporter_email || \"Unknown user\"));\n    const where = r.page_path\n      ? `<${linkTarget(r.page_path)}|${esc(oneLine(r.page_title || r.page_path))}>`\n      : \"Not given\";\n    const head = [\n      `${TYPE_EMOJI[r.type]} *${TYPE_LABEL[r.type]}* \u00b7 Urgency: *${URGENCY_LABEL[r.urgency]}* \u00b7 ${APP_NAME} request #${r.id}`,\n      `Raised by ${reporter} \u00b7 ${dublin(r.created_at)}`,\n      `*Where:* ${where}`,\n      ...(r.signed_off ? [`*Signed off:* ${r.signed_off === \"yes\" ? \"Yes\" : \"*Not yet*\"}`] : []),\n    ].join(\"\\n\");\n\n    const shots = (r.screenshots || []).length;\n    const section = (text) => ({ type: \"section\", text: { type: \"mrkdwn\", text: cap(text) } });\n    const blocks = [\n      section(head),\n      section(`*What's the problem?*\\n${quote(r.problem)}`),\n      section(`*What should happen instead?*\\n${quote(r.wanted)}`),\n      ...(r.example ? [section(`*Example:* ${esc(oneLine(r.example))}`)] : []),\n      {\n        type: \"context\",\n        elements: [\n          { type: \"mrkdwn\", text: statusLine(r) },\n          ...(shots ? [{ type: \"mrkdwn\", text: `_${shots} screenshot${shots > 1 ? \"s\" : \"\"} in the thread_` }] : []),\n        ],\n      },\n    ];\n    const statusWord = r.status === \"fixed\" ? \" \u00b7 Fixed\" : r.status === \"wont_do\" ? \" \u00b7 Not planned\" : \"\";\n    return { text: `${APP_NAME} \u00b7 ${TYPE_LABEL[r.type]} \u00b7 Request #${r.id}${statusWord}`, blocks };\n  }\n\n  /** What a deleted ticket's message becomes: the thread stays, the ticket goes. */\n  function deletedMessage(id, by, now = new Date()) {\n    const text = `:wastebasket: ${APP_NAME} request #${id} was deleted in the dashboard by ${esc(oneLine(by))} \u00b7 ${dublin(now.toISOString())}`;\n    return { text, blocks: [{ type: \"context\", elements: [{ type: \"mrkdwn\", text }] }] };\n  }\n\n  /** The body for chat.postMessage. */\n  const postBody = (r) => ({\n    channel: CHANNEL,\n    username: BOT_NAME,\n    icon_emoji: BOT_ICON,\n    unfurl_links: false,\n    unfurl_media: false,\n    ...requestMessage(r),\n  });\n\n  /** The body for chat.update. */\n  const updateBody = (ts, msg) => ({ channel: CHANNEL, ts, ...msg });\n\n  return {\n    APP_URL, CHANNEL, BOT_NAME, BUCKET, TYPE_LABEL, URGENCY_LABEL, STATUSES, MAX, IMAGE_TYPES, SEND_FAILED,\n    isUuid, nameFromEmail, reporterName, checkForm, esc, requestMessage, deletedMessage, postBody, updateBody,\n  };\n})();\n\n// The form: a `payload` JSON field plus up to five files, screenshot_0..screenshot_4.\nconst it = $input.first();\nconst files = [];\nlet extra = 0;\nfor (const [key, b] of Object.entries(it.binary || {})) {\n  if (!/^screenshot_[0-4]$/.test(key)) { extra++; continue; }\n  const buf = await this.helpers.getBinaryDataBuffer(0, key);\n  files.push({ key, mimeType: b.mimeType, size: buf.length, fileName: b.fileName });\n}\nfiles.sort((a, b) => a.key.localeCompare(b.key));\nconst res = extra ? { error: 'Bad request.' } : SR.checkForm((it.json.body || {}).payload, files);\nreturn [{ json: res.error ? { ok: false, status: 400, error: res.error } : { ok: true, form: res.form } }];\n"
+      }
+    },
+    {
+      "id": "bac27e25-7f82-558c-a39b-149d45dc0434",
+      "name": "Verify Caller",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://xmlfkaftnupwrdofmpox.supabase.co/auth/v1/user",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "none",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "sb_publishable_K1lbXSn6dPz5jas6e51FBw_qsWK7YMV"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $('Webhook').first().json.headers.authorization || '' }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "413d0b8d-510a-58a6-b027-5b42b7d492a2",
+      "name": "Who",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// \"Raise a request\" (supabase/migrations/20261206000000_support_requests.sql):\n// the logic shared by the two n8n workflows built by\n// scripts/build_support_request_workflows.py. The builder pastes this file at\n// the top of their Code nodes, which then call SR.<function>.\n//\n//   CWSI Dashboard requests - raise    the form \u2192 support_requests row \u2192 Slack\n//   CWSI Dashboard requests - manage   Requests page: status / delete\n//\n// Plain JavaScript with no imports, so scripts/test-raise-request.mjs can load\n// it too. Slack posts go out as \"CWSI Dashboard requests\" through n8n's Slack\n// credential (\"Slack account 2\", the n8n.cloud bot) to #int-cwsi-mktg-dashboard.\n//\n// No buttons in Slack (decided 6 Dec 2026): tickets are closed on the\n// dashboard's Requests page and the Slack message is redrawn to match.\nconst SR = (() => {\n  const APP_URL = \"https://cwsisecurity.braind.io\";\n  const CHANNEL = \"C0AU0PB8HCM\"; // #int-cwsi-mktg-dashboard\n  const BOT_NAME = \"CWSI Dashboard requests\";\n  const BOT_ICON = \":inbox_tray:\";\n  const BUCKET = \"request-screenshots\";\n  const APP_NAME = \"CWSI Dashboard\";\n\n  const TYPE_LABEL = { bug: \"Something's wrong\", change: \"Change something\", idea: \"New idea\" };\n  const TYPE_EMOJI = { bug: \":red_circle:\", change: \":pencil2:\", idea: \":bulb:\" };\n  const URGENCY_LABEL = { today: \"Today\", week: \"This week\", whenever: \"When possible\" };\n  const STATUSES = [\"open\", \"fixed\", \"wont_do\"];\n\n  const MAX = { problem: 2000, wanted: 2000, example: 500, imageBytes: 5 * 1024 * 1024, images: 5 };\n  const IMAGE_TYPES = [\"image/png\", \"image/jpeg\", \"image/webp\"];\n\n  const SEND_FAILED = \"Couldn't send your request. Please try again; if it keeps failing, email the Braind team.\";\n\n  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);\n  const str = (v, max) => (typeof v === \"string\" ? v.trim().slice(0, max) : \"\");\n  const isUuid = (v) => typeof v === \"string\" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);\n\n  /** \"margot.vanlaet@x\" \u2192 \"Margot Vanlaet\"; the same rule as the dashboard's userDisplayName. */\n  function nameFromEmail(email) {\n    return String(email)\n      .split(\"@\")[0]\n      .split(/[._-]/)\n      .filter(Boolean)\n      .map((p) => p[0].toUpperCase() + p.slice(1))\n      .join(\" \");\n  }\n\n  /** Who is raising it, from a GoTrue user: full name, else name, else from the email. */\n  function reporterName(user) {\n    const meta = (user && user.user_metadata) || {};\n    if (typeof meta.full_name === \"string\" && meta.full_name.trim()) return meta.full_name.trim();\n    if (typeof meta.name === \"string\" && meta.name.trim()) return meta.name.trim();\n    return user && user.email ? nameFromEmail(user.email) : null;\n  }\n\n  /**\n   * Checks the form again on the server (the browser checks first, for clear\n   * messages). `files` is [{ key, mimeType, size, fileName }].\n   * Returns { error } or { form }.\n   */\n  function checkForm(payloadText, files) {\n    let p;\n    try {\n      p = JSON.parse(String(payloadText || \"{}\"));\n    } catch {\n      return { error: \"Bad request.\" };\n    }\n    if (!p || typeof p !== \"object\") return { error: \"Bad request.\" };\n    const problem = str(p.problem, MAX.problem + 1);\n    const wanted = str(p.wanted, MAX.wanted + 1);\n    const example = str(p.example, MAX.example + 1);\n    const error = !isUuid(p.request_id) ? \"Bad request.\"\n      : !has(TYPE_LABEL, String(p.type)) ? \"Choose what kind of request it is.\"\n      : !problem ? \"Describe the problem.\"\n      : problem.length > MAX.problem ? `\"What's the problem?\" is too long (max ${MAX.problem} characters).`\n      : !wanted ? \"Say what should happen instead.\"\n      : wanted.length > MAX.wanted ? `\"What should happen instead?\" is too long (max ${MAX.wanted} characters).`\n      : example.length > MAX.example ? `\"Example\" is too long (max ${MAX.example} characters).`\n      : !has(URGENCY_LABEL, String(p.urgency)) ? \"Choose how urgent it is.\"\n      : files.length > MAX.images ? `Attach at most ${MAX.images} screenshots.`\n      : files.some((f) => !IMAGE_TYPES.includes(f.mimeType)) ? \"Screenshots must be PNG, JPG or WebP images.\"\n      : files.some((f) => !(f.size > 0) || f.size > MAX.imageBytes) ? \"Each screenshot must be 5 MB or smaller.\"\n      : null;\n    if (error) return { error };\n\n    // Where it was raised: an app path only (starts with one \"/\"), never a full URL.\n    const page = p.page && typeof p.page === \"object\" ? p.page : {};\n    const rawPath = str(page.path, 500);\n    const pagePath = rawPath.startsWith(\"/\") && !rawPath.startsWith(\"//\") && !rawPath.includes(\"\\\\\") ? rawPath : null;\n    const pageTitle = pagePath ? str(page.title, 200) || null : null;\n\n    const requestId = p.request_id.toLowerCase();\n    return {\n      form: {\n        request_id: requestId,\n        type: p.type,\n        problem,\n        wanted,\n        example: example || null,\n        urgency: p.urgency,\n        page_path: pagePath,\n        page_title: pageTitle,\n        // Private storage paths, in the order attached.\n        screenshots: files.map((f, i) => ({\n          key: f.key,\n          mimeType: f.mimeType,\n          size: f.size,\n          name: f.fileName || `screenshot-${i + 1}`,\n          path: `${requestId}/${i + 1}.${f.mimeType === \"image/jpeg\" ? \"jpg\" : f.mimeType.split(\"/\")[1]}`,\n        })),\n      },\n    };\n  }\n\n  /** Slack mrkdwn treats &, < and > as control characters. */\n  const esc = (s) => String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  const oneLine = (s) => String(s).replace(/\\s+/g, \" \").trim();\n  /** Each line as a Slack quote. */\n  const quote = (s) => esc(s).split(\"\\n\").map((l) => `>${l}`).join(\"\\n\");\n  /** A section's text is capped at 3000 characters by Slack. */\n  const cap = (s) => (s.length > 2990 ? `${s.slice(0, 2990)}\u2026` : s);\n  /** A link target can't hold \"|\" or \">\" in Slack mrkdwn. */\n  const linkTarget = (path) => `${APP_URL}${path}`.replace(/\\|/g, \"%7C\").replace(/>/g, \"%3E\");\n  const dublin = (iso) =>\n    new Date(iso).toLocaleString(\"en-IE\", { timeZone: \"Europe/Dublin\", dateStyle: \"medium\", timeStyle: \"short\" });\n\n  function statusLine(r) {\n    const by = r.status_changed_by ? ` by ${esc(oneLine(r.status_changed_by))}` : \"\";\n    const when = r.status_changed_at ? ` \u00b7 ${dublin(r.status_changed_at)}` : \"\";\n    const via = r.status_source ? ` (in ${r.status_source === \"slack\" ? \"Slack\" : \"the dashboard\"})` : \"\";\n    if (r.status === \"fixed\") return `:white_check_mark: *Fixed*${by}${when}${via}`;\n    if (r.status === \"wont_do\") return `:no_entry_sign: *Not planned*${by}${when}${via}`;\n    return r.status_changed_at ? `:large_yellow_circle: *Open* \u00b7 reopened${by}${when}${via}` : \":large_yellow_circle: *Open*\";\n  }\n\n  /** A ticket's Slack message from its support_requests row: `text` for notifications, `blocks` for the channel. */\n  function requestMessage(r) {\n    const reporter = esc(oneLine(r.reporter_name || r.reporter_email || \"Unknown user\"));\n    const where = r.page_path\n      ? `<${linkTarget(r.page_path)}|${esc(oneLine(r.page_title || r.page_path))}>`\n      : \"Not given\";\n    const head = [\n      `${TYPE_EMOJI[r.type]} *${TYPE_LABEL[r.type]}* \u00b7 Urgency: *${URGENCY_LABEL[r.urgency]}* \u00b7 ${APP_NAME} request #${r.id}`,\n      `Raised by ${reporter} \u00b7 ${dublin(r.created_at)}`,\n      `*Where:* ${where}`,\n      ...(r.signed_off ? [`*Signed off:* ${r.signed_off === \"yes\" ? \"Yes\" : \"*Not yet*\"}`] : []),\n    ].join(\"\\n\");\n\n    const shots = (r.screenshots || []).length;\n    const section = (text) => ({ type: \"section\", text: { type: \"mrkdwn\", text: cap(text) } });\n    const blocks = [\n      section(head),\n      section(`*What's the problem?*\\n${quote(r.problem)}`),\n      section(`*What should happen instead?*\\n${quote(r.wanted)}`),\n      ...(r.example ? [section(`*Example:* ${esc(oneLine(r.example))}`)] : []),\n      {\n        type: \"context\",\n        elements: [\n          { type: \"mrkdwn\", text: statusLine(r) },\n          ...(shots ? [{ type: \"mrkdwn\", text: `_${shots} screenshot${shots > 1 ? \"s\" : \"\"} in the thread_` }] : []),\n        ],\n      },\n    ];\n    const statusWord = r.status === \"fixed\" ? \" \u00b7 Fixed\" : r.status === \"wont_do\" ? \" \u00b7 Not planned\" : \"\";\n    return { text: `${APP_NAME} \u00b7 ${TYPE_LABEL[r.type]} \u00b7 Request #${r.id}${statusWord}`, blocks };\n  }\n\n  /** What a deleted ticket's message becomes: the thread stays, the ticket goes. */\n  function deletedMessage(id, by, now = new Date()) {\n    const text = `:wastebasket: ${APP_NAME} request #${id} was deleted in the dashboard by ${esc(oneLine(by))} \u00b7 ${dublin(now.toISOString())}`;\n    return { text, blocks: [{ type: \"context\", elements: [{ type: \"mrkdwn\", text }] }] };\n  }\n\n  /** The body for chat.postMessage. */\n  const postBody = (r) => ({\n    channel: CHANNEL,\n    username: BOT_NAME,\n    icon_emoji: BOT_ICON,\n    unfurl_links: false,\n    unfurl_media: false,\n    ...requestMessage(r),\n  });\n\n  /** The body for chat.update. */\n  const updateBody = (ts, msg) => ({ channel: CHANNEL, ts, ...msg });\n\n  return {\n    APP_URL, CHANNEL, BOT_NAME, BUCKET, TYPE_LABEL, URGENCY_LABEL, STATUSES, MAX, IMAGE_TYPES, SEND_FAILED,\n    isUuid, nameFromEmail, reporterName, checkForm, esc, requestMessage, deletedMessage, postBody, updateBody,\n  };\n})();\n\n// The caller must hold a real CWSI dashboard session (GoTrue checked the token).\nconst v = $input.first().json;\nif (v.statusCode !== 200 || !v.body || !v.body.id) return [{ json: { ok: false, status: 401, error: 'Please sign in again.' } }];\nconst checked = $('Check Form').first().json;\nif (!checked.ok) return [{ json: checked }];\nconst u = v.body, fm = checked.form;\nreturn [{ json: {\n  ok: true,\n  user_id: u.id,\n  screenshots: fm.screenshots,\n  row: {\n    request_id: fm.request_id, created_by: u.id,\n    reporter_name: SR.reporterName(u), reporter_email: u.email || null,\n    type: fm.type, problem: fm.problem, wanted: fm.wanted, example: fm.example, urgency: fm.urgency,\n    signed_off: null, page_path: fm.page_path, page_title: fm.page_title,\n  },\n} }];\n"
+      }
+    },
+    {
+      "id": "3a23ced3-70b8-5221-9185-cc6257c56847",
+      "name": "Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "37b4e722-3b58-5cba-945b-dccda668e695",
+              "leftValue": "={{ $json.ok === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0940441d-a04e-50e6-bc46-327ad11e92ba",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2160,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.ok ? { ok: true, ticket: $json.ticket } : { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": "={{ $json.status || 200 }}"
+        }
+      }
+    },
+    {
+      "id": "528a2d7b-3340-5cf9-9d8f-547c79442e88",
+      "name": "Save Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://xmlfkaftnupwrdofmpox.supabase.co/rest/v1/support_requests?on_conflict=request_id",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "resolution=ignore-duplicates,return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.row) }}"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "lYcyPIimg3Seqq3B",
+          "name": "CWSI Supabase API"
+        }
+      }
+    },
+    {
+      "id": "bd3e8a29-7018-5978-acb1-6614ed32f91b",
+      "name": "Load Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://xmlfkaftnupwrdofmpox.supabase.co/rest/v1/support_requests?select=*&request_id=eq.${ $('Who').first().json.row.request_id }` }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "lYcyPIimg3Seqq3B",
+          "name": "CWSI Supabase API"
+        }
+      }
+    },
+    {
+      "id": "14cddca2-9e23-53b8-a93e-262cdea7c116",
+      "name": "Check Ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// \"Raise a request\" (supabase/migrations/20261206000000_support_requests.sql):\n// the logic shared by the two n8n workflows built by\n// scripts/build_support_request_workflows.py. The builder pastes this file at\n// the top of their Code nodes, which then call SR.<function>.\n//\n//   CWSI Dashboard requests - raise    the form \u2192 support_requests row \u2192 Slack\n//   CWSI Dashboard requests - manage   Requests page: status / delete\n//\n// Plain JavaScript with no imports, so scripts/test-raise-request.mjs can load\n// it too. Slack posts go out as \"CWSI Dashboard requests\" through n8n's Slack\n// credential (\"Slack account 2\", the n8n.cloud bot) to #int-cwsi-mktg-dashboard.\n//\n// No buttons in Slack (decided 6 Dec 2026): tickets are closed on the\n// dashboard's Requests page and the Slack message is redrawn to match.\nconst SR = (() => {\n  const APP_URL = \"https://cwsisecurity.braind.io\";\n  const CHANNEL = \"C0AU0PB8HCM\"; // #int-cwsi-mktg-dashboard\n  const BOT_NAME = \"CWSI Dashboard requests\";\n  const BOT_ICON = \":inbox_tray:\";\n  const BUCKET = \"request-screenshots\";\n  const APP_NAME = \"CWSI Dashboard\";\n\n  const TYPE_LABEL = { bug: \"Something's wrong\", change: \"Change something\", idea: \"New idea\" };\n  const TYPE_EMOJI = { bug: \":red_circle:\", change: \":pencil2:\", idea: \":bulb:\" };\n  const URGENCY_LABEL = { today: \"Today\", week: \"This week\", whenever: \"When possible\" };\n  const STATUSES = [\"open\", \"fixed\", \"wont_do\"];\n\n  const MAX = { problem: 2000, wanted: 2000, example: 500, imageBytes: 5 * 1024 * 1024, images: 5 };\n  const IMAGE_TYPES = [\"image/png\", \"image/jpeg\", \"image/webp\"];\n\n  const SEND_FAILED = \"Couldn't send your request. Please try again; if it keeps failing, email the Braind team.\";\n\n  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);\n  const str = (v, max) => (typeof v === \"string\" ? v.trim().slice(0, max) : \"\");\n  const isUuid = (v) => typeof v === \"string\" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);\n\n  /** \"margot.vanlaet@x\" \u2192 \"Margot Vanlaet\"; the same rule as the dashboard's userDisplayName. */\n  function nameFromEmail(email) {\n    return String(email)\n      .split(\"@\")[0]\n      .split(/[._-]/)\n      .filter(Boolean)\n      .map((p) => p[0].toUpperCase() + p.slice(1))\n      .join(\" \");\n  }\n\n  /** Who is raising it, from a GoTrue user: full name, else name, else from the email. */\n  function reporterName(user) {\n    const meta = (user && user.user_metadata) || {};\n    if (typeof meta.full_name === \"string\" && meta.full_name.trim()) return meta.full_name.trim();\n    if (typeof meta.name === \"string\" && meta.name.trim()) return meta.name.trim();\n    return user && user.email ? nameFromEmail(user.email) : null;\n  }\n\n  /**\n   * Checks the form again on the server (the browser checks first, for clear\n   * messages). `files` is [{ key, mimeType, size, fileName }].\n   * Returns { error } or { form }.\n   */\n  function checkForm(payloadText, files) {\n    let p;\n    try {\n      p = JSON.parse(String(payloadText || \"{}\"));\n    } catch {\n      return { error: \"Bad request.\" };\n    }\n    if (!p || typeof p !== \"object\") return { error: \"Bad request.\" };\n    const problem = str(p.problem, MAX.problem + 1);\n    const wanted = str(p.wanted, MAX.wanted + 1);\n    const example = str(p.example, MAX.example + 1);\n    const error = !isUuid(p.request_id) ? \"Bad request.\"\n      : !has(TYPE_LABEL, String(p.type)) ? \"Choose what kind of request it is.\"\n      : !problem ? \"Describe the problem.\"\n      : problem.length > MAX.problem ? `\"What's the problem?\" is too long (max ${MAX.problem} characters).`\n      : !wanted ? \"Say what should happen instead.\"\n      : wanted.length > MAX.wanted ? `\"What should happen instead?\" is too long (max ${MAX.wanted} characters).`\n      : example.length > MAX.example ? `\"Example\" is too long (max ${MAX.example} characters).`\n      : !has(URGENCY_LABEL, String(p.urgency)) ? \"Choose how urgent it is.\"\n      : files.length > MAX.images ? `Attach at most ${MAX.images} screenshots.`\n      : files.some((f) => !IMAGE_TYPES.includes(f.mimeType)) ? \"Screenshots must be PNG, JPG or WebP images.\"\n      : files.some((f) => !(f.size > 0) || f.size > MAX.imageBytes) ? \"Each screenshot must be 5 MB or smaller.\"\n      : null;\n    if (error) return { error };\n\n    // Where it was raised: an app path only (starts with one \"/\"), never a full URL.\n    const page = p.page && typeof p.page === \"object\" ? p.page : {};\n    const rawPath = str(page.path, 500);\n    const pagePath = rawPath.startsWith(\"/\") && !rawPath.startsWith(\"//\") && !rawPath.includes(\"\\\\\") ? rawPath : null;\n    const pageTitle = pagePath ? str(page.title, 200) || null : null;\n\n    const requestId = p.request_id.toLowerCase();\n    return {\n      form: {\n        request_id: requestId,\n        type: p.type,\n        problem,\n        wanted,\n        example: example || null,\n        urgency: p.urgency,\n        page_path: pagePath,\n        page_title: pageTitle,\n        // Private storage paths, in the order attached.\n        screenshots: files.map((f, i) => ({\n          key: f.key,\n          mimeType: f.mimeType,\n          size: f.size,\n          name: f.fileName || `screenshot-${i + 1}`,\n          path: `${requestId}/${i + 1}.${f.mimeType === \"image/jpeg\" ? \"jpg\" : f.mimeType.split(\"/\")[1]}`,\n        })),\n      },\n    };\n  }\n\n  /** Slack mrkdwn treats &, < and > as control characters. */\n  const esc = (s) => String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  const oneLine = (s) => String(s).replace(/\\s+/g, \" \").trim();\n  /** Each line as a Slack quote. */\n  const quote = (s) => esc(s).split(\"\\n\").map((l) => `>${l}`).join(\"\\n\");\n  /** A section's text is capped at 3000 characters by Slack. */\n  const cap = (s) => (s.length > 2990 ? `${s.slice(0, 2990)}\u2026` : s);\n  /** A link target can't hold \"|\" or \">\" in Slack mrkdwn. */\n  const linkTarget = (path) => `${APP_URL}${path}`.replace(/\\|/g, \"%7C\").replace(/>/g, \"%3E\");\n  const dublin = (iso) =>\n    new Date(iso).toLocaleString(\"en-IE\", { timeZone: \"Europe/Dublin\", dateStyle: \"medium\", timeStyle: \"short\" });\n\n  function statusLine(r) {\n    const by = r.status_changed_by ? ` by ${esc(oneLine(r.status_changed_by))}` : \"\";\n    const when = r.status_changed_at ? ` \u00b7 ${dublin(r.status_changed_at)}` : \"\";\n    const via = r.status_source ? ` (in ${r.status_source === \"slack\" ? \"Slack\" : \"the dashboard\"})` : \"\";\n    if (r.status === \"fixed\") return `:white_check_mark: *Fixed*${by}${when}${via}`;\n    if (r.status === \"wont_do\") return `:no_entry_sign: *Not planned*${by}${when}${via}`;\n    return r.status_changed_at ? `:large_yellow_circle: *Open* \u00b7 reopened${by}${when}${via}` : \":large_yellow_circle: *Open*\";\n  }\n\n  /** A ticket's Slack message from its support_requests row: `text` for notifications, `blocks` for the channel. */\n  function requestMessage(r) {\n    const reporter = esc(oneLine(r.reporter_name || r.reporter_email || \"Unknown user\"));\n    const where = r.page_path\n      ? `<${linkTarget(r.page_path)}|${esc(oneLine(r.page_title || r.page_path))}>`\n      : \"Not given\";\n    const head = [\n      `${TYPE_EMOJI[r.type]} *${TYPE_LABEL[r.type]}* \u00b7 Urgency: *${URGENCY_LABEL[r.urgency]}* \u00b7 ${APP_NAME} request #${r.id}`,\n      `Raised by ${reporter} \u00b7 ${dublin(r.created_at)}`,\n      `*Where:* ${where}`,\n      ...(r.signed_off ? [`*Signed off:* ${r.signed_off === \"yes\" ? \"Yes\" : \"*Not yet*\"}`] : []),\n    ].join(\"\\n\");\n\n    const shots = (r.screenshots || []).length;\n    const section = (text) => ({ type: \"section\", text: { type: \"mrkdwn\", text: cap(text) } });\n    const blocks = [\n      section(head),\n      section(`*What's the problem?*\\n${quote(r.problem)}`),\n      section(`*What should happen instead?*\\n${quote(r.wanted)}`),\n      ...(r.example ? [section(`*Example:* ${esc(oneLine(r.example))}`)] : []),\n      {\n        type: \"context\",\n        elements: [\n          { type: \"mrkdwn\", text: statusLine(r) },\n          ...(shots ? [{ type: \"mrkdwn\", text: `_${shots} screenshot${shots > 1 ? \"s\" : \"\"} in the thread_` }] : []),\n        ],\n      },\n    ];\n    const statusWord = r.status === \"fixed\" ? \" \u00b7 Fixed\" : r.status === \"wont_do\" ? \" \u00b7 Not planned\" : \"\";\n    return { text: `${APP_NAME} \u00b7 ${TYPE_LABEL[r.type]} \u00b7 Request #${r.id}${statusWord}`, blocks };\n  }\n\n  /** What a deleted ticket's message becomes: the thread stays, the ticket goes. */\n  function deletedMessage(id, by, now = new Date()) {\n    const text = `:wastebasket: ${APP_NAME} request #${id} was deleted in the dashboard by ${esc(oneLine(by))} \u00b7 ${dublin(now.toISOString())}`;\n    return { text, blocks: [{ type: \"context\", elements: [{ type: \"mrkdwn\", text }] }] };\n  }\n\n  /** The body for chat.postMessage. */\n  const postBody = (r) => ({\n    channel: CHANNEL,\n    username: BOT_NAME,\n    icon_emoji: BOT_ICON,\n    unfurl_links: false,\n    unfurl_media: false,\n    ...requestMessage(r),\n  });\n\n  /** The body for chat.update. */\n  const updateBody = (ts, msg) => ({ channel: CHANNEL, ts, ...msg });\n\n  return {\n    APP_URL, CHANNEL, BOT_NAME, BUCKET, TYPE_LABEL, URGENCY_LABEL, STATUSES, MAX, IMAGE_TYPES, SEND_FAILED,\n    isUuid, nameFromEmail, reporterName, checkForm, esc, requestMessage, deletedMessage, postBody, updateBody,\n  };\n})();\n\nconst save = $('Save Ticket').first().json;\nif (save.statusCode >= 300) throw new Error(`Saving the ticket failed: HTTP ${save.statusCode} ${JSON.stringify(save.body).slice(0, 300)}`);\nconst load = $input.first().json;\nconst row = Array.isArray(load.body) ? load.body[0] : null;\nif (load.statusCode !== 200 || !row) throw new Error(`Reading the ticket back failed: HTTP ${load.statusCode}`);\nconst who = $('Who').first().json;\nif (row.created_by !== who.user_id) return [{ json: { ok: false, status: 400, error: 'Bad request.', done: true } }];\nif (row.slack_ts) return [{ json: { ok: true, status: 200, ticket: `#${row.id}`, done: true } }];\nreturn [{ json: { ok: true, done: false, row, screenshots: who.screenshots } }];\n"
+      }
+    },
+    {
+      "id": "9d0cb29d-474f-5797-a0f3-85317a32bcc3",
+      "name": "Already done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8c3ea85a-9e4b-5014-803e-24aa620b6da0",
+              "leftValue": "={{ $json.done === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "86580be7-5eb3-5e41-bf66-fafa675b83a7",
+      "name": "Screenshots?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a144c178-954c-5487-8c66-44b0a64a8bc1",
+              "leftValue": "={{ $json.screenshots.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2efbbb6f-7e98-56ac-8da9-484a563ea7ea",
+      "name": "Screenshot Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const src = $('Webhook').first().binary || {};\nconst t = $input.first().json;\nreturn t.screenshots.map((s) => ({ json: { id: t.row.id, path: s.path, mimeType: s.mimeType }, binary: { file: src[s.key] } }));\n"
+      }
+    },
+    {
+      "id": "f6f82e02-984a-51c2-80be-0515a6012bde",
+      "name": "Store Screenshot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ `https://xmlfkaftnupwrdofmpox.supabase.co/storage/v1/object/request-screenshots/${ $json.path }` }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-upsert",
+              "value": "true"
+            },
+            {
+              "name": "Content-Type",
+              "value": "={{ $json.mimeType }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "file"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "lYcyPIimg3Seqq3B",
+          "name": "CWSI Supabase API"
+        }
+      }
+    },
+    {
+      "id": "0c7e5a4e-71dc-5038-9498-8ca4c291a3f0",
+      "name": "Stored",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// A screenshot that fails to store is left out; the ticket still goes.\nconst items = $('Screenshot Items').all();\nconst res = $input.all();\nconst stored = items.filter((it, i) => res[i] && res[i].json.statusCode >= 200 && res[i].json.statusCode < 300).map((it) => it.json.path);\nreturn [{ json: { id: items[0].json.id, screenshots: stored } }];\n"
+      }
+    },
+    {
+      "id": "9d038e06-e6c2-5ecc-8929-3fc14983af26",
+      "name": "Save Paths",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ `https://xmlfkaftnupwrdofmpox.supabase.co/rest/v1/support_requests?id=eq.${ $json.id }` }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ screenshots: $json.screenshots }) }}"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "lYcyPIimg3Seqq3B",
+          "name": "CWSI Supabase API"
+        }
+      }
+    },
+    {
+      "id": "a6b24d41-1f69-5f57-a1df-b4afd9082fa5",
+      "name": "Build Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// \"Raise a request\" (supabase/migrations/20261206000000_support_requests.sql):\n// the logic shared by the two n8n workflows built by\n// scripts/build_support_request_workflows.py. The builder pastes this file at\n// the top of their Code nodes, which then call SR.<function>.\n//\n//   CWSI Dashboard requests - raise    the form \u2192 support_requests row \u2192 Slack\n//   CWSI Dashboard requests - manage   Requests page: status / delete\n//\n// Plain JavaScript with no imports, so scripts/test-raise-request.mjs can load\n// it too. Slack posts go out as \"CWSI Dashboard requests\" through n8n's Slack\n// credential (\"Slack account 2\", the n8n.cloud bot) to #int-cwsi-mktg-dashboard.\n//\n// No buttons in Slack (decided 6 Dec 2026): tickets are closed on the\n// dashboard's Requests page and the Slack message is redrawn to match.\nconst SR = (() => {\n  const APP_URL = \"https://cwsisecurity.braind.io\";\n  const CHANNEL = \"C0AU0PB8HCM\"; // #int-cwsi-mktg-dashboard\n  const BOT_NAME = \"CWSI Dashboard requests\";\n  const BOT_ICON = \":inbox_tray:\";\n  const BUCKET = \"request-screenshots\";\n  const APP_NAME = \"CWSI Dashboard\";\n\n  const TYPE_LABEL = { bug: \"Something's wrong\", change: \"Change something\", idea: \"New idea\" };\n  const TYPE_EMOJI = { bug: \":red_circle:\", change: \":pencil2:\", idea: \":bulb:\" };\n  const URGENCY_LABEL = { today: \"Today\", week: \"This week\", whenever: \"When possible\" };\n  const STATUSES = [\"open\", \"fixed\", \"wont_do\"];\n\n  const MAX = { problem: 2000, wanted: 2000, example: 500, imageBytes: 5 * 1024 * 1024, images: 5 };\n  const IMAGE_TYPES = [\"image/png\", \"image/jpeg\", \"image/webp\"];\n\n  const SEND_FAILED = \"Couldn't send your request. Please try again; if it keeps failing, email the Braind team.\";\n\n  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);\n  const str = (v, max) => (typeof v === \"string\" ? v.trim().slice(0, max) : \"\");\n  const isUuid = (v) => typeof v === \"string\" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);\n\n  /** \"margot.vanlaet@x\" \u2192 \"Margot Vanlaet\"; the same rule as the dashboard's userDisplayName. */\n  function nameFromEmail(email) {\n    return String(email)\n      .split(\"@\")[0]\n      .split(/[._-]/)\n      .filter(Boolean)\n      .map((p) => p[0].toUpperCase() + p.slice(1))\n      .join(\" \");\n  }\n\n  /** Who is raising it, from a GoTrue user: full name, else name, else from the email. */\n  function reporterName(user) {\n    const meta = (user && user.user_metadata) || {};\n    if (typeof meta.full_name === \"string\" && meta.full_name.trim()) return meta.full_name.trim();\n    if (typeof meta.name === \"string\" && meta.name.trim()) return meta.name.trim();\n    return user && user.email ? nameFromEmail(user.email) : null;\n  }\n\n  /**\n   * Checks the form again on the server (the browser checks first, for clear\n   * messages). `files` is [{ key, mimeType, size, fileName }].\n   * Returns { error } or { form }.\n   */\n  function checkForm(payloadText, files) {\n    let p;\n    try {\n      p = JSON.parse(String(payloadText || \"{}\"));\n    } catch {\n      return { error: \"Bad request.\" };\n    }\n    if (!p || typeof p !== \"object\") return { error: \"Bad request.\" };\n    const problem = str(p.problem, MAX.problem + 1);\n    const wanted = str(p.wanted, MAX.wanted + 1);\n    const example = str(p.example, MAX.example + 1);\n    const error = !isUuid(p.request_id) ? \"Bad request.\"\n      : !has(TYPE_LABEL, String(p.type)) ? \"Choose what kind of request it is.\"\n      : !problem ? \"Describe the problem.\"\n      : problem.length > MAX.problem ? `\"What's the problem?\" is too long (max ${MAX.problem} characters).`\n      : !wanted ? \"Say what should happen instead.\"\n      : wanted.length > MAX.wanted ? `\"What should happen instead?\" is too long (max ${MAX.wanted} characters).`\n      : example.length > MAX.example ? `\"Example\" is too long (max ${MAX.example} characters).`\n      : !has(URGENCY_LABEL, String(p.urgency)) ? \"Choose how urgent it is.\"\n      : files.length > MAX.images ? `Attach at most ${MAX.images} screenshots.`\n      : files.some((f) => !IMAGE_TYPES.includes(f.mimeType)) ? \"Screenshots must be PNG, JPG or WebP images.\"\n      : files.some((f) => !(f.size > 0) || f.size > MAX.imageBytes) ? \"Each screenshot must be 5 MB or smaller.\"\n      : null;\n    if (error) return { error };\n\n    // Where it was raised: an app path only (starts with one \"/\"), never a full URL.\n    const page = p.page && typeof p.page === \"object\" ? p.page : {};\n    const rawPath = str(page.path, 500);\n    const pagePath = rawPath.startsWith(\"/\") && !rawPath.startsWith(\"//\") && !rawPath.includes(\"\\\\\") ? rawPath : null;\n    const pageTitle = pagePath ? str(page.title, 200) || null : null;\n\n    const requestId = p.request_id.toLowerCase();\n    return {\n      form: {\n        request_id: requestId,\n        type: p.type,\n        problem,\n        wanted,\n        example: example || null,\n        urgency: p.urgency,\n        page_path: pagePath,\n        page_title: pageTitle,\n        // Private storage paths, in the order attached.\n        screenshots: files.map((f, i) => ({\n          key: f.key,\n          mimeType: f.mimeType,\n          size: f.size,\n          name: f.fileName || `screenshot-${i + 1}`,\n          path: `${requestId}/${i + 1}.${f.mimeType === \"image/jpeg\" ? \"jpg\" : f.mimeType.split(\"/\")[1]}`,\n        })),\n      },\n    };\n  }\n\n  /** Slack mrkdwn treats &, < and > as control characters. */\n  const esc = (s) => String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  const oneLine = (s) => String(s).replace(/\\s+/g, \" \").trim();\n  /** Each line as a Slack quote. */\n  const quote = (s) => esc(s).split(\"\\n\").map((l) => `>${l}`).join(\"\\n\");\n  /** A section's text is capped at 3000 characters by Slack. */\n  const cap = (s) => (s.length > 2990 ? `${s.slice(0, 2990)}\u2026` : s);\n  /** A link target can't hold \"|\" or \">\" in Slack mrkdwn. */\n  const linkTarget = (path) => `${APP_URL}${path}`.replace(/\\|/g, \"%7C\").replace(/>/g, \"%3E\");\n  const dublin = (iso) =>\n    new Date(iso).toLocaleString(\"en-IE\", { timeZone: \"Europe/Dublin\", dateStyle: \"medium\", timeStyle: \"short\" });\n\n  function statusLine(r) {\n    const by = r.status_changed_by ? ` by ${esc(oneLine(r.status_changed_by))}` : \"\";\n    const when = r.status_changed_at ? ` \u00b7 ${dublin(r.status_changed_at)}` : \"\";\n    const via = r.status_source ? ` (in ${r.status_source === \"slack\" ? \"Slack\" : \"the dashboard\"})` : \"\";\n    if (r.status === \"fixed\") return `:white_check_mark: *Fixed*${by}${when}${via}`;\n    if (r.status === \"wont_do\") return `:no_entry_sign: *Not planned*${by}${when}${via}`;\n    return r.status_changed_at ? `:large_yellow_circle: *Open* \u00b7 reopened${by}${when}${via}` : \":large_yellow_circle: *Open*\";\n  }\n\n  /** A ticket's Slack message from its support_requests row: `text` for notifications, `blocks` for the channel. */\n  function requestMessage(r) {\n    const reporter = esc(oneLine(r.reporter_name || r.reporter_email || \"Unknown user\"));\n    const where = r.page_path\n      ? `<${linkTarget(r.page_path)}|${esc(oneLine(r.page_title || r.page_path))}>`\n      : \"Not given\";\n    const head = [\n      `${TYPE_EMOJI[r.type]} *${TYPE_LABEL[r.type]}* \u00b7 Urgency: *${URGENCY_LABEL[r.urgency]}* \u00b7 ${APP_NAME} request #${r.id}`,\n      `Raised by ${reporter} \u00b7 ${dublin(r.created_at)}`,\n      `*Where:* ${where}`,\n      ...(r.signed_off ? [`*Signed off:* ${r.signed_off === \"yes\" ? \"Yes\" : \"*Not yet*\"}`] : []),\n    ].join(\"\\n\");\n\n    const shots = (r.screenshots || []).length;\n    const section = (text) => ({ type: \"section\", text: { type: \"mrkdwn\", text: cap(text) } });\n    const blocks = [\n      section(head),\n      section(`*What's the problem?*\\n${quote(r.problem)}`),\n      section(`*What should happen instead?*\\n${quote(r.wanted)}`),\n      ...(r.example ? [section(`*Example:* ${esc(oneLine(r.example))}`)] : []),\n      {\n        type: \"context\",\n        elements: [\n          { type: \"mrkdwn\", text: statusLine(r) },\n          ...(shots ? [{ type: \"mrkdwn\", text: `_${shots} screenshot${shots > 1 ? \"s\" : \"\"} in the thread_` }] : []),\n        ],\n      },\n    ];\n    const statusWord = r.status === \"fixed\" ? \" \u00b7 Fixed\" : r.status === \"wont_do\" ? \" \u00b7 Not planned\" : \"\";\n    return { text: `${APP_NAME} \u00b7 ${TYPE_LABEL[r.type]} \u00b7 Request #${r.id}${statusWord}`, blocks };\n  }\n\n  /** What a deleted ticket's message becomes: the thread stays, the ticket goes. */\n  function deletedMessage(id, by, now = new Date()) {\n    const text = `:wastebasket: ${APP_NAME} request #${id} was deleted in the dashboard by ${esc(oneLine(by))} \u00b7 ${dublin(now.toISOString())}`;\n    return { text, blocks: [{ type: \"context\", elements: [{ type: \"mrkdwn\", text }] }] };\n  }\n\n  /** The body for chat.postMessage. */\n  const postBody = (r) => ({\n    channel: CHANNEL,\n    username: BOT_NAME,\n    icon_emoji: BOT_ICON,\n    unfurl_links: false,\n    unfurl_media: false,\n    ...requestMessage(r),\n  });\n\n  /** The body for chat.update. */\n  const updateBody = (ts, msg) => ({ channel: CHANNEL, ts, ...msg });\n\n  return {\n    APP_URL, CHANNEL, BOT_NAME, BUCKET, TYPE_LABEL, URGENCY_LABEL, STATUSES, MAX, IMAGE_TYPES, SEND_FAILED,\n    isUuid, nameFromEmail, reporterName, checkForm, esc, requestMessage, deletedMessage, postBody, updateBody,\n  };\n})();\n\nconst j = $input.first().json;\nlet row = $('Check Ticket').first().json.row;\nif (j.statusCode !== undefined) {  // after Save Paths\n  if (j.statusCode >= 300 || !Array.isArray(j.body) || !j.body[0]) throw new Error(`Saving screenshot paths failed: HTTP ${j.statusCode}`);\n  row = j.body[0];\n}\nreturn [{ json: { row, body: SR.postBody(row) } }];\n"
+      }
+    },
+    {
+      "id": "1ffdb6bb-9381-5952-a110-911d9d6fb913",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "imfgUHPeCXViB3Cz",
+          "name": "Slack account 2"
+        }
+      }
+    },
+    {
+      "id": "5e9fa0c2-0f96-5ede-a78e-ab06ae8d68b1",
+      "name": "Check Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst row = $('Build Message').first().json.row;\nconst ok = r.statusCode === 200 && r.body && r.body.ok === true;\nreturn [{ json: {\n  id: row.id,\n  posted: ok,\n  slack_ts: ok ? r.body.ts : null,\n  slack_error: ok ? null : String((r.body && r.body.error) || `HTTP ${r.statusCode}`).slice(0, 500),\n  screenshots: row.screenshots || [],\n} }];\n"
+      }
+    },
+    {
+      "id": "ab24a7c2-e062-5a39-98db-9c067bdbd60e",
+      "name": "Save Slack Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4080,
+        0
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ `https://xmlfkaftnupwrdofmpox.supabase.co/rest/v1/support_requests?id=eq.${ $json.id }` }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ slack_ts: $json.slack_ts, slack_error: $json.slack_error }) }}"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "lYcyPIimg3Seqq3B",
+          "name": "CWSI Supabase API"
+        }
+      }
+    },
+    {
+      "id": "11dcd82e-b29b-5af7-a73c-ac45395bb68f",
+      "name": "Posted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b03b400c-13fd-5275-8cf7-f670fcaff75f",
+              "leftValue": "={{ $('Check Post').first().json.posted === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ca1644bd-b898-5609-967d-9103e35c4c20",
+      "name": "Not Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4560,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// \"Raise a request\" (supabase/migrations/20261206000000_support_requests.sql):\n// the logic shared by the two n8n workflows built by\n// scripts/build_support_request_workflows.py. The builder pastes this file at\n// the top of their Code nodes, which then call SR.<function>.\n//\n//   CWSI Dashboard requests - raise    the form \u2192 support_requests row \u2192 Slack\n//   CWSI Dashboard requests - manage   Requests page: status / delete\n//\n// Plain JavaScript with no imports, so scripts/test-raise-request.mjs can load\n// it too. Slack posts go out as \"CWSI Dashboard requests\" through n8n's Slack\n// credential (\"Slack account 2\", the n8n.cloud bot) to #int-cwsi-mktg-dashboard.\n//\n// No buttons in Slack (decided 6 Dec 2026): tickets are closed on the\n// dashboard's Requests page and the Slack message is redrawn to match.\nconst SR = (() => {\n  const APP_URL = \"https://cwsisecurity.braind.io\";\n  const CHANNEL = \"C0AU0PB8HCM\"; // #int-cwsi-mktg-dashboard\n  const BOT_NAME = \"CWSI Dashboard requests\";\n  const BOT_ICON = \":inbox_tray:\";\n  const BUCKET = \"request-screenshots\";\n  const APP_NAME = \"CWSI Dashboard\";\n\n  const TYPE_LABEL = { bug: \"Something's wrong\", change: \"Change something\", idea: \"New idea\" };\n  const TYPE_EMOJI = { bug: \":red_circle:\", change: \":pencil2:\", idea: \":bulb:\" };\n  const URGENCY_LABEL = { today: \"Today\", week: \"This week\", whenever: \"When possible\" };\n  const STATUSES = [\"open\", \"fixed\", \"wont_do\"];\n\n  const MAX = { problem: 2000, wanted: 2000, example: 500, imageBytes: 5 * 1024 * 1024, images: 5 };\n  const IMAGE_TYPES = [\"image/png\", \"image/jpeg\", \"image/webp\"];\n\n  const SEND_FAILED = \"Couldn't send your request. Please try again; if it keeps failing, email the Braind team.\";\n\n  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);\n  const str = (v, max) => (typeof v === \"string\" ? v.trim().slice(0, max) : \"\");\n  const isUuid = (v) => typeof v === \"string\" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);\n\n  /** \"margot.vanlaet@x\" \u2192 \"Margot Vanlaet\"; the same rule as the dashboard's userDisplayName. */\n  function nameFromEmail(email) {\n    return String(email)\n      .split(\"@\")[0]\n      .split(/[._-]/)\n      .filter(Boolean)\n      .map((p) => p[0].toUpperCase() + p.slice(1))\n      .join(\" \");\n  }\n\n  /** Who is raising it, from a GoTrue user: full name, else name, else from the email. */\n  function reporterName(user) {\n    const meta = (user && user.user_metadata) || {};\n    if (typeof meta.full_name === \"string\" && meta.full_name.trim()) return meta.full_name.trim();\n    if (typeof meta.name === \"string\" && meta.name.trim()) return meta.name.trim();\n    return user && user.email ? nameFromEmail(user.email) : null;\n  }\n\n  /**\n   * Checks the form again on the server (the browser checks first, for clear\n   * messages). `files` is [{ key, mimeType, size, fileName }].\n   * Returns { error } or { form }.\n   */\n  function checkForm(payloadText, files) {\n    let p;\n    try {\n      p = JSON.parse(String(payloadText || \"{}\"));\n    } catch {\n      return { error: \"Bad request.\" };\n    }\n    if (!p || typeof p !== \"object\") return { error: \"Bad request.\" };\n    const problem = str(p.problem, MAX.problem + 1);\n    const wanted = str(p.wanted, MAX.wanted + 1);\n    const example = str(p.example, MAX.example + 1);\n    const error = !isUuid(p.request_id) ? \"Bad request.\"\n      : !has(TYPE_LABEL, String(p.type)) ? \"Choose what kind of request it is.\"\n      : !problem ? \"Describe the problem.\"\n      : problem.length > MAX.problem ? `\"What's the problem?\" is too long (max ${MAX.problem} characters).`\n      : !wanted ? \"Say what should happen instead.\"\n      : wanted.length > MAX.wanted ? `\"What should happen instead?\" is too long (max ${MAX.wanted} characters).`\n      : example.length > MAX.example ? `\"Example\" is too long (max ${MAX.example} characters).`\n      : !has(URGENCY_LABEL, String(p.urgency)) ? \"Choose how urgent it is.\"\n      : files.length > MAX.images ? `Attach at most ${MAX.images} screenshots.`\n      : files.some((f) => !IMAGE_TYPES.includes(f.mimeType)) ? \"Screenshots must be PNG, JPG or WebP images.\"\n      : files.some((f) => !(f.size > 0) || f.size > MAX.imageBytes) ? \"Each screenshot must be 5 MB or smaller.\"\n      : null;\n    if (error) return { error };\n\n    // Where it was raised: an app path only (starts with one \"/\"), never a full URL.\n    const page = p.page && typeof p.page === \"object\" ? p.page : {};\n    const rawPath = str(page.path, 500);\n    const pagePath = rawPath.startsWith(\"/\") && !rawPath.startsWith(\"//\") && !rawPath.includes(\"\\\\\") ? rawPath : null;\n    const pageTitle = pagePath ? str(page.title, 200) || null : null;\n\n    const requestId = p.request_id.toLowerCase();\n    return {\n      form: {\n        request_id: requestId,\n        type: p.type,\n        problem,\n        wanted,\n        example: example || null,\n        urgency: p.urgency,\n        page_path: pagePath,\n        page_title: pageTitle,\n        // Private storage paths, in the order attached.\n        screenshots: files.map((f, i) => ({\n          key: f.key,\n          mimeType: f.mimeType,\n          size: f.size,\n          name: f.fileName || `screenshot-${i + 1}`,\n          path: `${requestId}/${i + 1}.${f.mimeType === \"image/jpeg\" ? \"jpg\" : f.mimeType.split(\"/\")[1]}`,\n        })),\n      },\n    };\n  }\n\n  /** Slack mrkdwn treats &, < and > as control characters. */\n  const esc = (s) => String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  const oneLine = (s) => String(s).replace(/\\s+/g, \" \").trim();\n  /** Each line as a Slack quote. */\n  const quote = (s) => esc(s).split(\"\\n\").map((l) => `>${l}`).join(\"\\n\");\n  /** A section's text is capped at 3000 characters by Slack. */\n  const cap = (s) => (s.length > 2990 ? `${s.slice(0, 2990)}\u2026` : s);\n  /** A link target can't hold \"|\" or \">\" in Slack mrkdwn. */\n  const linkTarget = (path) => `${APP_URL}${path}`.replace(/\\|/g, \"%7C\").replace(/>/g, \"%3E\");\n  const dublin = (iso) =>\n    new Date(iso).toLocaleString(\"en-IE\", { timeZone: \"Europe/Dublin\", dateStyle: \"medium\", timeStyle: \"short\" });\n\n  function statusLine(r) {\n    const by = r.status_changed_by ? ` by ${esc(oneLine(r.status_changed_by))}` : \"\";\n    const when = r.status_changed_at ? ` \u00b7 ${dublin(r.status_changed_at)}` : \"\";\n    const via = r.status_source ? ` (in ${r.status_source === \"slack\" ? \"Slack\" : \"the dashboard\"})` : \"\";\n    if (r.status === \"fixed\") return `:white_check_mark: *Fixed*${by}${when}${via}`;\n    if (r.status === \"wont_do\") return `:no_entry_sign: *Not planned*${by}${when}${via}`;\n    return r.status_changed_at ? `:large_yellow_circle: *Open* \u00b7 reopened${by}${when}${via}` : \":large_yellow_circle: *Open*\";\n  }\n\n  /** A ticket's Slack message from its support_requests row: `text` for notifications, `blocks` for the channel. */\n  function requestMessage(r) {\n    const reporter = esc(oneLine(r.reporter_name || r.reporter_email || \"Unknown user\"));\n    const where = r.page_path\n      ? `<${linkTarget(r.page_path)}|${esc(oneLine(r.page_title || r.page_path))}>`\n      : \"Not given\";\n    const head = [\n      `${TYPE_EMOJI[r.type]} *${TYPE_LABEL[r.type]}* \u00b7 Urgency: *${URGENCY_LABEL[r.urgency]}* \u00b7 ${APP_NAME} request #${r.id}`,\n      `Raised by ${reporter} \u00b7 ${dublin(r.created_at)}`,\n      `*Where:* ${where}`,\n      ...(r.signed_off ? [`*Signed off:* ${r.signed_off === \"yes\" ? \"Yes\" : \"*Not yet*\"}`] : []),\n    ].join(\"\\n\");\n\n    const shots = (r.screenshots || []).length;\n    const section = (text) => ({ type: \"section\", text: { type: \"mrkdwn\", text: cap(text) } });\n    const blocks = [\n      section(head),\n      section(`*What's the problem?*\\n${quote(r.problem)}`),\n      section(`*What should happen instead?*\\n${quote(r.wanted)}`),\n      ...(r.example ? [section(`*Example:* ${esc(oneLine(r.example))}`)] : []),\n      {\n        type: \"context\",\n        elements: [\n          { type: \"mrkdwn\", text: statusLine(r) },\n          ...(shots ? [{ type: \"mrkdwn\", text: `_${shots} screenshot${shots > 1 ? \"s\" : \"\"} in the thread_` }] : []),\n        ],\n      },\n    ];\n    const statusWord = r.status === \"fixed\" ? \" \u00b7 Fixed\" : r.status === \"wont_do\" ? \" \u00b7 Not planned\" : \"\";\n    return { text: `${APP_NAME} \u00b7 ${TYPE_LABEL[r.type]} \u00b7 Request #${r.id}${statusWord}`, blocks };\n  }\n\n  /** What a deleted ticket's message becomes: the thread stays, the ticket goes. */\n  function deletedMessage(id, by, now = new Date()) {\n    const text = `:wastebasket: ${APP_NAME} request #${id} was deleted in the dashboard by ${esc(oneLine(by))} \u00b7 ${dublin(now.toISOString())}`;\n    return { text, blocks: [{ type: \"context\", elements: [{ type: \"mrkdwn\", text }] }] };\n  }\n\n  /** The body for chat.postMessage. */\n  const postBody = (r) => ({\n    channel: CHANNEL,\n    username: BOT_NAME,\n    icon_emoji: BOT_ICON,\n    unfurl_links: false,\n    unfurl_media: false,\n    ...requestMessage(r),\n  });\n\n  /** The body for chat.update. */\n  const updateBody = (ts, msg) => ({ channel: CHANNEL, ts, ...msg });\n\n  return {\n    APP_URL, CHANNEL, BOT_NAME, BUCKET, TYPE_LABEL, URGENCY_LABEL, STATUSES, MAX, IMAGE_TYPES, SEND_FAILED,\n    isUuid, nameFromEmail, reporterName, checkForm, esc, requestMessage, deletedMessage, postBody, updateBody,\n  };\n})();\n\nreturn [{ json: { ok: false, status: 502, error: SR.SEND_FAILED } }];\n"
+      }
+    },
+    {
+      "id": "11f9cdd3-a0df-5f78-b21b-2a4694677112",
+      "name": "Respond Not Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.ok ? { ok: true, ticket: $json.ticket } : { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": "={{ $json.status || 200 }}"
+        }
+      }
+    },
+    {
+      "id": "85c29acf-14d6-5c3f-bcc1-ee0484840a6a",
+      "name": "Alert",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        0
+      ],
+      "parameters": {
+        "errorMessage": "={{ `Slack refused CWSI Dashboard request #${ $('Check Post').first().json.id }: ${ $('Check Post').first().json.slack_error }` }}"
+      }
+    },
+    {
+      "id": "a472e333-fac3-58f9-8eac-e8683c40232c",
+      "name": "Get Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4560,
+        200
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://slack.com/api/chat.getPermalink",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "C0AU0PB8HCM"
+            },
+            {
+              "name": "message_ts",
+              "value": "={{ $('Check Post').first().json.slack_ts }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "imfgUHPeCXViB3Cz",
+          "name": "Slack account 2"
+        }
+      }
+    },
+    {
+      "id": "8cd2e9f9-e6d4-5039-90c4-a8bcada835fc",
+      "name": "Save Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4800,
+        200
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ `https://xmlfkaftnupwrdofmpox.supabase.co/rest/v1/support_requests?id=eq.${ $('Check Post').first().json.id }` }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ slack_url: ($json.body && $json.body.ok && $json.body.permalink) || null }) }}"
+      },
+      "credentials": {
+        "supabaseApi": {
+          "id": "lYcyPIimg3Seqq3B",
+          "name": "CWSI Supabase API"
+        }
+      }
+    },
+    {
+      "id": "1d311b7c-de43-5843-a05c-b0a2da0170f4",
+      "name": "Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5040,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const id = $('Check Post').first().json.id;\nreturn [{ json: { ok: true, status: 200, ticket: `#${id}` } }];\n"
+      }
+    },
+    {
+      "id": "10281173-cf78-59e5-8be8-c195879519ab",
+      "name": "Respond Sent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5280,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.ok ? { ok: true, ticket: $json.ticket } : { ok: false, error: $json.error } }}",
+        "options": {
+          "responseCode": "={{ $json.status || 200 }}"
+        }
+      }
+    },
+    {
+      "id": "b847ee38-f61a-5c78-a230-564716a8f0e9",
+      "name": "Thread files?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5520,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "db62dfd7-1600-5c7e-9aa8-01f4c6b620f2",
+              "leftValue": "={{ $('Check Post').first().json.screenshots.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "be00da93-700f-5a97-8ab5-447ec58b2644",
+      "name": "Thread Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const src = $('Webhook').first().binary || {};\nconst stored = new Set($('Check Post').first().json.screenshots);\nreturn $('Check Ticket').first().json.screenshots\n  .filter((s) => stored.has(s.path))\n  .map((s) => ({ json: { filename: s.name, length: s.size }, binary: { file: src[s.key] } }));\n"
+      }
+    },
+    {
+      "id": "5403d061-74be-5fb6-93f0-71a06c22d995",
+      "name": "Get Upload URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6000,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.getUploadURLExternal",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "filename",
+              "value": "={{ $json.filename }}"
+            },
+            {
+              "name": "length",
+              "value": "={{ $json.length }}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "imfgUHPeCXViB3Cz",
+          "name": "Slack account 2"
+        }
+      }
+    },
+    {
+      "id": "177c8329-33fa-56e0-8abb-18b2a63b1a0a",
+      "name": "Attach Bytes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const src = $('Thread Items').all();\nreturn $input.all().map((it, i) => {\n  const b = it.json.body || {};\n  if (!b.ok) throw new Error(`Slack files.getUploadURLExternal: ${b.error || it.json.statusCode}`);\n  return { json: { upload_url: b.upload_url, file_id: b.file_id, title: src[i].json.filename }, binary: { file: src[i].binary.file } };\n});\n"
+      }
+    },
+    {
+      "id": "575b40f4-9e1d-543f-82f9-d2e2f5a38c37",
+      "name": "Upload Bytes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6480,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.upload_url }}",
+        "options": {},
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "file"
+      }
+    },
+    {
+      "id": "4b41c30a-f28d-5175-893f-9b1884e0000e",
+      "name": "Complete Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// \"Raise a request\" (supabase/migrations/20261206000000_support_requests.sql):\n// the logic shared by the two n8n workflows built by\n// scripts/build_support_request_workflows.py. The builder pastes this file at\n// the top of their Code nodes, which then call SR.<function>.\n//\n//   CWSI Dashboard requests - raise    the form \u2192 support_requests row \u2192 Slack\n//   CWSI Dashboard requests - manage   Requests page: status / delete\n//\n// Plain JavaScript with no imports, so scripts/test-raise-request.mjs can load\n// it too. Slack posts go out as \"CWSI Dashboard requests\" through n8n's Slack\n// credential (\"Slack account 2\", the n8n.cloud bot) to #int-cwsi-mktg-dashboard.\n//\n// No buttons in Slack (decided 6 Dec 2026): tickets are closed on the\n// dashboard's Requests page and the Slack message is redrawn to match.\nconst SR = (() => {\n  const APP_URL = \"https://cwsisecurity.braind.io\";\n  const CHANNEL = \"C0AU0PB8HCM\"; // #int-cwsi-mktg-dashboard\n  const BOT_NAME = \"CWSI Dashboard requests\";\n  const BOT_ICON = \":inbox_tray:\";\n  const BUCKET = \"request-screenshots\";\n  const APP_NAME = \"CWSI Dashboard\";\n\n  const TYPE_LABEL = { bug: \"Something's wrong\", change: \"Change something\", idea: \"New idea\" };\n  const TYPE_EMOJI = { bug: \":red_circle:\", change: \":pencil2:\", idea: \":bulb:\" };\n  const URGENCY_LABEL = { today: \"Today\", week: \"This week\", whenever: \"When possible\" };\n  const STATUSES = [\"open\", \"fixed\", \"wont_do\"];\n\n  const MAX = { problem: 2000, wanted: 2000, example: 500, imageBytes: 5 * 1024 * 1024, images: 5 };\n  const IMAGE_TYPES = [\"image/png\", \"image/jpeg\", \"image/webp\"];\n\n  const SEND_FAILED = \"Couldn't send your request. Please try again; if it keeps failing, email the Braind team.\";\n\n  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);\n  const str = (v, max) => (typeof v === \"string\" ? v.trim().slice(0, max) : \"\");\n  const isUuid = (v) => typeof v === \"string\" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);\n\n  /** \"margot.vanlaet@x\" \u2192 \"Margot Vanlaet\"; the same rule as the dashboard's userDisplayName. */\n  function nameFromEmail(email) {\n    return String(email)\n      .split(\"@\")[0]\n      .split(/[._-]/)\n      .filter(Boolean)\n      .map((p) => p[0].toUpperCase() + p.slice(1))\n      .join(\" \");\n  }\n\n  /** Who is raising it, from a GoTrue user: full name, else name, else from the email. */\n  function reporterName(user) {\n    const meta = (user && user.user_metadata) || {};\n    if (typeof meta.full_name === \"string\" && meta.full_name.trim()) return meta.full_name.trim();\n    if (typeof meta.name === \"string\" && meta.name.trim()) return meta.name.trim();\n    return user && user.email ? nameFromEmail(user.email) : null;\n  }\n\n  /**\n   * Checks the form again on the server (the browser checks first, for clear\n   * messages). `files` is [{ key, mimeType, size, fileName }].\n   * Returns { error } or { form }.\n   */\n  function checkForm(payloadText, files) {\n    let p;\n    try {\n      p = JSON.parse(String(payloadText || \"{}\"));\n    } catch {\n      return { error: \"Bad request.\" };\n    }\n    if (!p || typeof p !== \"object\") return { error: \"Bad request.\" };\n    const problem = str(p.problem, MAX.problem + 1);\n    const wanted = str(p.wanted, MAX.wanted + 1);\n    const example = str(p.example, MAX.example + 1);\n    const error = !isUuid(p.request_id) ? \"Bad request.\"\n      : !has(TYPE_LABEL, String(p.type)) ? \"Choose what kind of request it is.\"\n      : !problem ? \"Describe the problem.\"\n      : problem.length > MAX.problem ? `\"What's the problem?\" is too long (max ${MAX.problem} characters).`\n      : !wanted ? \"Say what should happen instead.\"\n      : wanted.length > MAX.wanted ? `\"What should happen instead?\" is too long (max ${MAX.wanted} characters).`\n      : example.length > MAX.example ? `\"Example\" is too long (max ${MAX.example} characters).`\n      : !has(URGENCY_LABEL, String(p.urgency)) ? \"Choose how urgent it is.\"\n      : files.length > MAX.images ? `Attach at most ${MAX.images} screenshots.`\n      : files.some((f) => !IMAGE_TYPES.includes(f.mimeType)) ? \"Screenshots must be PNG, JPG or WebP images.\"\n      : files.some((f) => !(f.size > 0) || f.size > MAX.imageBytes) ? \"Each screenshot must be 5 MB or smaller.\"\n      : null;\n    if (error) return { error };\n\n    // Where it was raised: an app path only (starts with one \"/\"), never a full URL.\n    const page = p.page && typeof p.page === \"object\" ? p.page : {};\n    const rawPath = str(page.path, 500);\n    const pagePath = rawPath.startsWith(\"/\") && !rawPath.startsWith(\"//\") && !rawPath.includes(\"\\\\\") ? rawPath : null;\n    const pageTitle = pagePath ? str(page.title, 200) || null : null;\n\n    const requestId = p.request_id.toLowerCase();\n    return {\n      form: {\n        request_id: requestId,\n        type: p.type,\n        problem,\n        wanted,\n        example: example || null,\n        urgency: p.urgency,\n        page_path: pagePath,\n        page_title: pageTitle,\n        // Private storage paths, in the order attached.\n        screenshots: files.map((f, i) => ({\n          key: f.key,\n          mimeType: f.mimeType,\n          size: f.size,\n          name: f.fileName || `screenshot-${i + 1}`,\n          path: `${requestId}/${i + 1}.${f.mimeType === \"image/jpeg\" ? \"jpg\" : f.mimeType.split(\"/\")[1]}`,\n        })),\n      },\n    };\n  }\n\n  /** Slack mrkdwn treats &, < and > as control characters. */\n  const esc = (s) => String(s).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\");\n  const oneLine = (s) => String(s).replace(/\\s+/g, \" \").trim();\n  /** Each line as a Slack quote. */\n  const quote = (s) => esc(s).split(\"\\n\").map((l) => `>${l}`).join(\"\\n\");\n  /** A section's text is capped at 3000 characters by Slack. */\n  const cap = (s) => (s.length > 2990 ? `${s.slice(0, 2990)}\u2026` : s);\n  /** A link target can't hold \"|\" or \">\" in Slack mrkdwn. */\n  const linkTarget = (path) => `${APP_URL}${path}`.replace(/\\|/g, \"%7C\").replace(/>/g, \"%3E\");\n  const dublin = (iso) =>\n    new Date(iso).toLocaleString(\"en-IE\", { timeZone: \"Europe/Dublin\", dateStyle: \"medium\", timeStyle: \"short\" });\n\n  function statusLine(r) {\n    const by = r.status_changed_by ? ` by ${esc(oneLine(r.status_changed_by))}` : \"\";\n    const when = r.status_changed_at ? ` \u00b7 ${dublin(r.status_changed_at)}` : \"\";\n    const via = r.status_source ? ` (in ${r.status_source === \"slack\" ? \"Slack\" : \"the dashboard\"})` : \"\";\n    if (r.status === \"fixed\") return `:white_check_mark: *Fixed*${by}${when}${via}`;\n    if (r.status === \"wont_do\") return `:no_entry_sign: *Not planned*${by}${when}${via}`;\n    return r.status_changed_at ? `:large_yellow_circle: *Open* \u00b7 reopened${by}${when}${via}` : \":large_yellow_circle: *Open*\";\n  }\n\n  /** A ticket's Slack message from its support_requests row: `text` for notifications, `blocks` for the channel. */\n  function requestMessage(r) {\n    const reporter = esc(oneLine(r.reporter_name || r.reporter_email || \"Unknown user\"));\n    const where = r.page_path\n      ? `<${linkTarget(r.page_path)}|${esc(oneLine(r.page_title || r.page_path))}>`\n      : \"Not given\";\n    const head = [\n      `${TYPE_EMOJI[r.type]} *${TYPE_LABEL[r.type]}* \u00b7 Urgency: *${URGENCY_LABEL[r.urgency]}* \u00b7 ${APP_NAME} request #${r.id}`,\n      `Raised by ${reporter} \u00b7 ${dublin(r.created_at)}`,\n      `*Where:* ${where}`,\n      ...(r.signed_off ? [`*Signed off:* ${r.signed_off === \"yes\" ? \"Yes\" : \"*Not yet*\"}`] : []),\n    ].join(\"\\n\");\n\n    const shots = (r.screenshots || []).length;\n    const section = (text) => ({ type: \"section\", text: { type: \"mrkdwn\", text: cap(text) } });\n    const blocks = [\n      section(head),\n      section(`*What's the problem?*\\n${quote(r.problem)}`),\n      section(`*What should happen instead?*\\n${quote(r.wanted)}`),\n      ...(r.example ? [section(`*Example:* ${esc(oneLine(r.example))}`)] : []),\n      {\n        type: \"context\",\n        elements: [\n          { type: \"mrkdwn\", text: statusLine(r) },\n          ...(shots ? [{ type: \"mrkdwn\", text: `_${shots} screenshot${shots > 1 ? \"s\" : \"\"} in the thread_` }] : []),\n        ],\n      },\n    ];\n    const statusWord = r.status === \"fixed\" ? \" \u00b7 Fixed\" : r.status === \"wont_do\" ? \" \u00b7 Not planned\" : \"\";\n    return { text: `${APP_NAME} \u00b7 ${TYPE_LABEL[r.type]} \u00b7 Request #${r.id}${statusWord}`, blocks };\n  }\n\n  /** What a deleted ticket's message becomes: the thread stays, the ticket goes. */\n  function deletedMessage(id, by, now = new Date()) {\n    const text = `:wastebasket: ${APP_NAME} request #${id} was deleted in the dashboard by ${esc(oneLine(by))} \u00b7 ${dublin(now.toISOString())}`;\n    return { text, blocks: [{ type: \"context\", elements: [{ type: \"mrkdwn\", text }] }] };\n  }\n\n  /** The body for chat.postMessage. */\n  const postBody = (r) => ({\n    channel: CHANNEL,\n    username: BOT_NAME,\n    icon_emoji: BOT_ICON,\n    unfurl_links: false,\n    unfurl_media: false,\n    ...requestMessage(r),\n  });\n\n  /** The body for chat.update. */\n  const updateBody = (ts, msg) => ({ channel: CHANNEL, ts, ...msg });\n\n  return {\n    APP_URL, CHANNEL, BOT_NAME, BUCKET, TYPE_LABEL, URGENCY_LABEL, STATUSES, MAX, IMAGE_TYPES, SEND_FAILED,\n    isUuid, nameFromEmail, reporterName, checkForm, esc, requestMessage, deletedMessage, postBody, updateBody,\n  };\n})();\n\nconst files = $('Attach Bytes').all().map((it) => ({ id: it.json.file_id, title: it.json.title }));\nreturn [{ json: { files, channel_id: SR.CHANNEL, thread_ts: $('Check Post').first().json.slack_ts } }];\n"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "9ac85bf6-9b13-5135-ad51-a47db6a79300",
+      "name": "Complete Upload",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6960,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/files.completeUploadExternal",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "imfgUHPeCXViB3Cz",
+          "name": "Slack account 2"
+        }
+      }
+    },
+    {
+      "id": "3199c60d-414b-5206-893b-b839f806c96c",
+      "name": "Check Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nif (!(r.body && r.body.ok)) throw new Error(`Screenshots for CWSI Dashboard request #${$('Check Post').first().json.id} didn't reach the Slack thread: ${(r.body && r.body.error) || r.statusCode}`);\nreturn [{ json: { ok: true } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check Form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Form": {
+      "main": [
+        [
+          {
+            "node": "Verify Caller",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Caller": {
+      "main": [
+        [
+          {
+            "node": "Who",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Who": {
+      "main": [
+        [
+          {
+            "node": "Allowed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Allowed?": {
+      "main": [
+        [
+          {
+            "node": "Save Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Ticket": {
+      "main": [
+        [
+          {
+            "node": "Load Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Ticket": {
+      "main": [
+        [
+          {
+            "node": "Check Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Ticket": {
+      "main": [
+        [
+          {
+            "node": "Already done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already done?": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Screenshots?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Screenshots?": {
+      "main": [
+        [
+          {
+            "node": "Screenshot Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Screenshot Items": {
+      "main": [
+        [
+          {
+            "node": "Store Screenshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Screenshot": {
+      "main": [
+        [
+          {
+            "node": "Stored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stored": {
+      "main": [
+        [
+          {
+            "node": "Save Paths",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Paths": {
+      "main": [
+        [
+          {
+            "node": "Build Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Message": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Check Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Post": {
+      "main": [
+        [
+          {
+            "node": "Save Slack Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Slack Result": {
+      "main": [
+        [
+          {
+            "node": "Posted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Posted?": {
+      "main": [
+        [
+          {
+            "node": "Get Link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Not Sent": {
+      "main": [
+        [
+          {
+            "node": "Respond Not Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Not Sent": {
+      "main": [
+        [
+          {
+            "node": "Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Link": {
+      "main": [
+        [
+          {
+            "node": "Save Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Link": {
+      "main": [
+        [
+          {
+            "node": "Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sent": {
+      "main": [
+        [
+          {
+            "node": "Respond Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Sent": {
+      "main": [
+        [
+          {
+            "node": "Thread files?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread files?": {
+      "main": [
+        [
+          {
+            "node": "Thread Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread Items": {
+      "main": [
+        [
+          {
+            "node": "Get Upload URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Upload URL": {
+      "main": [
+        [
+          {
+            "node": "Attach Bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Bytes": {
+      "main": [
+        [
+          {
+            "node": "Upload Bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Bytes": {
+      "main": [
+        [
+          {
+            "node": "Complete Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Items": {
+      "main": [
+        [
+          {
+            "node": "Complete Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Upload": {
+      "main": [
+        [
+          {
+            "node": "Check Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LyoJWOuEw8JpQFb6",
+    "callerPolicy": "workflowsFromSameOwner"
+  }
+}

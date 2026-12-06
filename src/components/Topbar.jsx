@@ -2,25 +2,20 @@ import { useEffect, useRef, useState } from 'react'
 import { REGIONS } from '../data/constants'
 import { useFilters } from '../filters/FilterContext'
 import { useAuth, displayName } from '../auth/AuthContext'
-
-const CRUMB = {
-  overview: 'Overview', kpi: 'KPI Tracker', budget: 'Marketing Budget',
-  pipeline: 'Pipeline Report', campaigns: 'Campaigns',
-  'ch-linkedin': 'LinkedIn Paid', 'ch-search': 'Paid Search', 'ch-seo': 'Organic SEO',
-  'ch-email': 'Email', 'ch-outreach': 'Outreach.io', 'ch-events': 'Events',
-  board: 'Board Pack', salesforce: 'Salesforce Sync', export: 'Export',
-  settings: 'Account Settings',
-}
+import { pageTitle } from '../lib/appLocation'
+import { useRaiseRequest } from './RaiseRequest'
+import { I } from './icons'
 
 export default function Topbar({ active, onNavigate }) {
   const { filters, setRegion } = useFilters()
+  const { openRaiseRequest } = useRaiseRequest()
   return (
     <header className="topbar">
       <div className="topbar-left">
         <div className="crumb">
           <span>Marketing Intelligence</span>
           <span className="sep">/</span>
-          <span className="here">{CRUMB[active] || 'Overview'}</span>
+          <span className="here">{pageTitle(active)}</span>
         </div>
       </div>
       <div className="topbar-right">
@@ -35,11 +30,8 @@ export default function Topbar({ active, onNavigate }) {
             </button>
           ))}
         </div>
-        <button className="btn">
-          <svg className="icon-sm icon" viewBox="0 0 24 24">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          </svg>{' '}
-          Comments
+        <button className="btn" onClick={openRaiseRequest}>
+          <svg className="icon-sm icon" viewBox="0 0 24 24">{I.lifebuoy}</svg> Raise a request
         </button>
         <button className="btn primary" onClick={() => onNavigate('export')}>
           <svg className="icon-sm icon" viewBox="0 0 24 24">
@@ -105,6 +97,16 @@ function UserMenu({ onNavigate }) {
             }}
           >
             Account settings
+          </button>
+          <button
+            className="user-dropdown-item"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              onNavigate('requests')
+            }}
+          >
+            Requests
           </button>
           <button
             className="user-dropdown-item danger"

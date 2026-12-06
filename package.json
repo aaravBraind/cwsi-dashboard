@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:raise-request": "node scripts/test-raise-request.mjs"
   },
   "dependencies": {
     "@sentry/react": "^11.20.0",
