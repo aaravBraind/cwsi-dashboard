@@ -9,13 +9,13 @@
 
 import { pageShell, esc, tableRows, block } from './boardPackHtml'
 import { brand } from './brandKit'
-import { REGIONS } from './constants'
+import { REGIONS, REPORTING_YEAR, targetsBasis } from './constants'
 import { scopeLabel, periodOf, achievement, fmtTarget } from './kpiRegister'
 import { eur, num, isNA } from './format'
 
 const regionLabelOf = (region) => (REGIONS.find((r) => r.key === region || r.code === region) || REGIONS[0]).label
 const scopeLineOf = (region, quarter) =>
-  `${regionLabelOf(region)} · ${scopeLabel(quarter)} · FY2026 · ${new Date().toISOString().slice(0, 10)}`
+  `${regionLabelOf(region)} · ${scopeLabel(quarter)} · FY${REPORTING_YEAR} · ${new Date().toISOString().slice(0, 10)}`
 
 // Achievement fraction → status dot (matches the dashboard's 95% / 80% bands).
 const dotOf = (a) => (a == null ? 'neu' : a >= 0.95 ? 'green' : a >= 0.8 ? 'amber' : 'red')
@@ -65,8 +65,8 @@ export function buildKpiRegisterHtml({ rows, targets, period, scope }, { region,
     (r) => r.t !== 'cat' && targets?.[r.key]?.[period_] != null && targets[r.key].source !== 'client',
   )
   const banner = anyProvisional
-    ? `<div class="banner"><span>⚠</span><div><b>Some targets are still provisional.</b> Targets are the CWSI FY26 quarterly reforecast where one was supplied; the rest are BrainD placeholders. Actuals are live and trace-to-data verified. Status dots use the default 95% / 80% bands.</div></div>`
-    : `<div class="banner"><span>✓</span><div><b>Targets are the CWSI FY26 quarterly reforecast.</b> Actuals are live and trace-to-data verified. Status dots use the default 95% / 80% bands.</div></div>`
+    ? `<div class="banner"><span>⚠</span><div><b>Some targets are still provisional.</b> Targets are the ${targetsBasis()} where one was supplied; the rest are BrainD placeholders. Actuals are live and trace-to-data verified. Status dots use the default 95% / 80% bands.</div></div>`
+    : `<div class="banner"><span>✓</span><div><b>Targets are the ${targetsBasis()}.</b> Actuals are live and trace-to-data verified. Status dots use the default 95% / 80% bands.</div></div>`
   const table = `
     <table class="tbl">
       <thead><tr><th>Metric</th><th class="r">Actual</th><th class="r">Target · ${esc(scope_)}</th><th class="r">vs Target</th></tr></thead>

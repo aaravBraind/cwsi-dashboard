@@ -7,6 +7,7 @@ import { useFilters } from '../../filters/FilterContext'
 import { eur, num, pct, isNA } from '../../data/format'
 import { I } from '../icons'
 import Explain from '../Explain'
+import { REPORTING_YEAR } from '../../data/constants'
 
 export default function Pipeline() {
   const q = usePipeline()
@@ -16,7 +17,7 @@ export default function Pipeline() {
       <div className="page-head">
         <div>
           <div className="page-title">Pipeline <span className="accent">Report</span></div>
-          <div className="page-sub">Funnel + pipeline by source · live from Salesforce · FY2026</div>
+          <div className="page-sub">Funnel + pipeline by source · live from Salesforce · FY{REPORTING_YEAR}</div>
         </div>
         <QuarterPills />
       </div>
@@ -181,7 +182,7 @@ function StageDistribution() {
         <div className="left">
           <div className="panel-title">Pipeline Stage Distribution</div>
           <div className="panel-sub">
-            Open opportunities (created 2026) by stage · count &amp; value ·{' '}
+            Open opportunities (created since 1 Jan 2026) by stage · count &amp; value ·{' '}
             <strong>point-in-time snapshot{snapshotDate ? ` as of ${snapshotDate}` : ''} — the quarter pill does not apply here</strong>
           </div>
         </div>

@@ -37,7 +37,7 @@
     {
       "parameters": {
         "resource": "search",
-        "query": "SELECT IsoCode, ConversionRate, IsCorporate FROM CurrencyType"
+        "query": "SELECT IsoCode, ConversionRate FROM DatedConversionRate WHERE StartDate <= TODAY AND NextStartDate > TODAY"
       },
       "id": "or900000-0000-4000-8000-000000000002",
       "name": "SF: Get Currency Rates",
@@ -52,12 +52,13 @@
           "id": "gYo3bnVMVQ4AEg16",
           "name": "Salesforce account 2"
         }
-      }
+      },
+      "notes": "25 Sep 2026: reads Salesforce's DATED exchange rates (the ones Salesforce itself uses to convert opportunities: GBP 0.86, USD 1.14 per EUR), not the static CurrencyType table, whose GBP rate (1.16) understated every pound deal by ~26%. Only the rate period covering today is read; all 2026 dates fall in it."
     },
     {
       "parameters": {
         "resource": "search",
-        "query": "SELECT Id, IsWon, IsClosed, StageName, Amount, CurrencyIsoCode, CreatedDate, (SELECT Contact.Email FROM OpportunityContactRoles) FROM Opportunity WHERE CreatedDate >= 2026-01-01T00:00:00Z AND (IsClosed = false OR IsWon = true)"
+        "query": "SELECT Id, IsWon, IsClosed, StageName, Amount, Gross_Profit_Value__c, Gross_Profit_Margin__c, CurrencyIsoCode, CreatedDate, (SELECT Contact.Email FROM OpportunityContactRoles) FROM Opportunity WHERE CreatedDate >= 2026-01-01T00:00:00Z AND (IsClosed = false OR IsWon = true)"
       },
       "id": "or900000-0000-4000-8000-000000000003",
       "name": "SF: Get Opp Contacts",
@@ -76,7 +77,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// OR9 (standalone): opps created 2026 (open or won) + their contact emails -> fact_opportunity_contact.\n// Isolated in its OWN workflow so it doesn't share memory with the big SF ingestion (which holds\n// campaigns/opps/leads/~100k members) — that cumulative load is what OOM'd n8n. Here it's just\n// rates + ~1,040 opps. Opportunity grain + nested OpportunityContactRoles subquery (a flat\n// OpportunityContactRole query fans out org-wide, ~13k rows -> OOM). Amount -> EUR via CurrencyType.\nconst _rates = {};\nfor (const c of $('SF: Get Currency Rates').all().map((i) => i.json)) { _rates[c.IsoCode] = Number(c.ConversionRate); }\nconst _eur = _rates['EUR'] || 1;\nfunction toEur(a, iso) { const x = Number(a) || 0; const r = _rates[iso]; return (r && isFinite(r)) ? x / r * _eur : x; }\nconst seen = {};\nconst out = [];\nfor (const o of $('SF: Get Opp Contacts').all().map((i) => i.json)) {\n  const oppId = o.Id;\n  if (!oppId) continue;\n  const roles = (o.OpportunityContactRoles && o.OpportunityContactRoles.records) || [];\n  const amt = toEur(o.Amount, o.CurrencyIsoCode);\n  const created = String(o.CreatedDate || '').slice(0, 10) || null;\n  for (const rc of roles) {\n    const email = String((rc.Contact && rc.Contact.Email) || '').trim().toLowerCase();\n    if (!email) continue;\n    const key = oppId + '|' + email;\n    if (seen[key]) continue;\n    seen[key] = true;\n    out.push({ json: {\n      opp_id: String(oppId), contact_email: email, created_date: created,\n      is_won: !!o.IsWon, is_closed: !!o.IsClosed, stage_name: o.StageName || null, amount_eur: amt,\n    }});\n  }\n}\nreturn out;"
+        "jsCode": "// OR9 (standalone): opps created 2026 (open or won) + their contact emails -> fact_opportunity_contact.\n// Isolated in its OWN workflow so it doesn't share memory with the big SF ingestion (which holds\n// campaigns/opps/leads/~100k members) — that cumulative load is what OOM'd n8n. Here it's just\n// rates + ~1,040 opps. Opportunity grain + nested OpportunityContactRoles subquery (a flat\n// OpportunityContactRole query fans out org-wide, ~13k rows -> OOM). Amount -> EUR via CurrencyType.\nconst _rates = {};\nfor (const c of $('SF: Get Currency Rates').all().map((i) => i.json)) { _rates[c.IsoCode] = Number(c.ConversionRate); }\nconst _eur = _rates['EUR'] || 1;\nfunction toEur(a, iso) { const x = Number(a) || 0; const r = _rates[iso]; return (r && isFinite(r)) ? x / r * _eur : x; }\nconst seen = {};\nconst out = [];\nfor (const o of $('SF: Get Opp Contacts').all().map((i) => i.json)) {\n  const oppId = o.Id;\n  if (!oppId) continue;\n  const roles = (o.OpportunityContactRoles && o.OpportunityContactRoles.records) || [];\n  const amt = toEur(o.Amount, o.CurrencyIsoCode);\n  // GROSS PROFIT (21 Sep 2026). Outreach deals are matched by CONTACT, not through a campaign, so\n  // they never entered fact_opportunity (which reads `WHERE CampaignId != null`) and had no gross\n  // profit at all — 48 of the 49 attributed deals. That is why the Outreach money figures were the\n  // last thing on the dashboard still shown at deal value. Same derivation as the main ingestion:\n  // Gross_Profit_Value__c, else Amount x Gross_Profit_Margin__c, else NULL. NEVER inferred from\n  // Amount — a deal with no gross profit is excluded from the sum, not counted at full value.\n  const _gpv = o.Gross_Profit_Value__c;\n  const _gpm = o.Gross_Profit_Margin__c;\n  const _hasGpv = _gpv !== null && _gpv !== undefined && _gpv !== '' && !Number.isNaN(Number(_gpv));\n  const _hasGpm = _gpm !== null && _gpm !== undefined && _gpm !== '' && !Number.isNaN(Number(_gpm));\n  let margin = null;\n  if (_hasGpv) margin = toEur(_gpv, o.CurrencyIsoCode);\n  else if (_hasGpm) { const _p = Number(_gpm); margin = amt * (_p > 1 ? _p / 100 : _p); }\n  const created = String(o.CreatedDate || '').slice(0, 10) || null;\n  for (const rc of roles) {\n    const email = String((rc.Contact && rc.Contact.Email) || '').trim().toLowerCase();\n    if (!email) continue;\n    const key = oppId + '|' + email;\n    if (seen[key]) continue;\n    seen[key] = true;\n    out.push({ json: {\n      opp_id: String(oppId), contact_email: email, created_date: created,\n      is_won: !!o.IsWon, is_closed: !!o.IsClosed, stage_name: o.StageName || null, amount_eur: amt, margin_eur: margin,\n    }});\n  }\n}\nreturn out;"
       },
       "id": "or900000-0000-4000-8000-000000000004",
       "name": "Build Opp Contact Rows",
@@ -90,10 +91,10 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fact_opportunity_contact\n  (opp_id, contact_email, created_date, is_won, is_closed, stage_name, amount_eur, loaded_at)\nVALUES ($1, $2, $3, $4::boolean, $5::boolean, $6, $7, now())\nON CONFLICT ON CONSTRAINT pk_opp_contact DO UPDATE SET\n  created_date = EXCLUDED.created_date,\n  is_won = EXCLUDED.is_won,\n  is_closed = EXCLUDED.is_closed,\n  stage_name = EXCLUDED.stage_name,\n  amount_eur = EXCLUDED.amount_eur,\n  loaded_at = now();",
+        "query": "INSERT INTO fact_opportunity_contact\n  (opp_id, contact_email, created_date, is_won, is_closed, stage_name, amount_eur, margin_eur, loaded_at)\nVALUES ($1, $2, $3, $4::boolean, $5::boolean, $6, $7, $8, now())\nON CONFLICT ON CONSTRAINT pk_opp_contact DO UPDATE SET\n  created_date = EXCLUDED.created_date,\n  is_won = EXCLUDED.is_won,\n  is_closed = EXCLUDED.is_closed,\n  stage_name = EXCLUDED.stage_name,\n  amount_eur = EXCLUDED.amount_eur,\n  margin_eur = EXCLUDED.margin_eur,\n  loaded_at = now();",
         "options": {
           "queryBatching": "independently",
-          "queryReplacement": "={{ [$json.opp_id, $json.contact_email, $json.created_date, $json.is_won, $json.is_closed, $json.stage_name, $json.amount_eur] }}"
+          "queryReplacement": "={{ [$json.opp_id, $json.contact_email, $json.created_date, $json.is_won, $json.is_closed, $json.stage_name, $json.amount_eur, $json.margin_eur] }}"
         }
       },
       "id": "or900000-0000-4000-8000-000000000005",

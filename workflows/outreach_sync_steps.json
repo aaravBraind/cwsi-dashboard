@@ -1,0 +1,244 @@
+{
+  "name": "outreach_sync_steps",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 4,
+              "triggerAtMinute": 55
+            }
+          ]
+        }
+      },
+      "id": "schedule-daily",
+      "name": "Schedule: Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id FROM outreach_sequence ORDER BY id;",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "id": "load-sequence-ids",
+      "name": "Load Sequence IDs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/sequenceSteps?page%5Bsize%5D=500",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "or-0018",
+      "name": "Outreach: Sequence Steps",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "executeOnce": true,
+      "notes": "Runs ONCE, not once per input item. \"Load Sequence IDs\" emits one item per sequence (121), and an n8n HTTP node executes once per input item — without executeOnce this fetched the same 3 pages of /sequenceSteps 121 times (363 items out) before moving on. The call is unfiltered by design; the ids are only used downstream to keep OUR sequences.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---- shared helpers (duplicated per Code node; n8n has no shared module) ----\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  // seller: text after the last \" - \", with any leading region token stripped\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { const v = a ? a[k] : null; return v == null ? null : (Number(v) || 0); }\nfunction ts(v) { return v ? String(v) : null; }\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\n// Every mapper returns at least one row. A row whose id is null is a SENTINEL: the\n// upsert SQL is `... SELECT $1 ... WHERE $1 IS NOT NULL`, so it writes nothing. This\n// keeps the batch loop moving when a chunk legitimately has no data (BeLux/NL have\n// prospects assigned but nothing sent yet, so their mailing pages come back empty).\nfunction orSentinel(rows, shape) {\n  return rows.length ? rows : [{ json: shape }];\n}\n// Flatten every page of a paginated Outreach response into one data[] + included[].\nfunction pages(items) {\n  const data = [], included = [];\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) data.push(...b.data); else if (b.data) data.push(b.data);\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included };\n}\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\n// /sequenceSteps -> outreach_sequence_step. Carries the step order, which is what turns\n// the mailing table into a step-1-vs-step-4 drop-off view.\n// Steps are static per-sequence definitions, so they are fetched ONCE after the loop\n// rather than per chunk — that removes the last reference to the multi-output loop node\n// (the \"no branch with index 1\" error) and the .first() bug that made every iteration\n// re-fetch chunk 1. The call is unfiltered, so keep only OUR sequences here.\n// Standalone workflow (24 Aug split): our sequence ids come from the DATABASE, not from a\n// sibling Map Sequences node. /sequenceSteps cannot be filtered by our sequences server-side,\n// so the call is unfiltered and we drop everything that isn't ours here.\nconst OURS = new Set($('Load Sequence IDs').all().map((i) => String(i.json.id)).filter(Boolean));\nif (!OURS.size) throw new Error('Map Sequence Steps: outreach_sequence is empty — run outreach_sync_sequences first.');\n// The HTTP node is executeOnce, so .all() here is the PAGES of one fetch, not 121 repeats.\nconst { data } = pages($('Outreach: Sequence Steps').all());\nconst rows = [];\nfor (const s of data) {\n  if (!s || s.id == null) continue;\n  if (!OURS.has(String(rel(s, 'sequence')))) continue;\n  const a = s.attributes || {};\n  rows.push({ json: {\n    id: String(s.id),\n    sequence_id: rel(s, 'sequence'),\n    step_order: num(a, 'order'),\n    step_type: a.stepType || null,\n    display_name: a.displayName || null,\n    schedule_count: num(a, 'scheduleCount'),\n    deliver_count: num(a, 'deliverCount'),\n    open_count: num(a, 'openCount'),\n    click_count: num(a, 'clickCount'),\n    reply_count: num(a, 'replyCount'),\n    bounce_count: num(a, 'bounceCount'),\n    opt_out_count: num(a, 'optOutCount'),\n  }});\n}\nreturn orSentinel(rows, { id: null, sequence_id: null, step_order: null, step_type: null,\n  display_name: null, schedule_count: null, deliver_count: null, open_count: null,\n  click_count: null, reply_count: null, bounce_count: null, opt_out_count: null });\n"
+      },
+      "id": "or-0019",
+      "name": "Map Sequence Steps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach_sequence_step\n  (id, sequence_id, step_order, step_type, display_name, schedule_count, deliver_count, open_count, click_count, reply_count, bounce_count, opt_out_count, loaded_at)\nSELECT $1::text, $2::text, $3::int, $4::text, $5::text, $6::int, $7::int, $8::int, $9::int, $10::int, $11::int, $12::int, now()\nWHERE $1 IS NOT NULL\nON CONFLICT (id) DO UPDATE SET\n  sequence_id = EXCLUDED.sequence_id,\n  step_order = EXCLUDED.step_order,\n  step_type = EXCLUDED.step_type,\n  display_name = EXCLUDED.display_name,\n  schedule_count = EXCLUDED.schedule_count,\n  deliver_count = EXCLUDED.deliver_count,\n  open_count = EXCLUDED.open_count,\n  click_count = EXCLUDED.click_count,\n  reply_count = EXCLUDED.reply_count,\n  bounce_count = EXCLUDED.bounce_count,\n  opt_out_count = EXCLUDED.opt_out_count,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.id, $json.sequence_id, $json.step_order, $json.step_type, $json.display_name, $json.schedule_count, $json.deliver_count, $json.open_count, $json.click_count, $json.reply_count, $json.bounce_count, $json.opt_out_count] }}"
+        }
+      },
+      "id": "or-0020",
+      "name": "Upsert outreach_sequence_step",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO data_quality_log (source, run_date, rows_in, rows_written, issues, issue_pct)\nSELECT 'outreach_steps_rel', CURRENT_DATE, (SELECT count(*) FROM outreach_sequence), (SELECT count(*) FROM outreach_sequence_step), (SELECT count(*) FROM outreach_sequence WHERE id NOT IN (SELECT sequence_id FROM outreach_sequence_step)), 0;",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "id": "write-data_quality_log",
+      "name": "Write data_quality_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "content": "## Outreach -> outreach_sequence_step  (04:55 daily)\n\nPer-step counters (order, delivered, opens, clicks, replies, bounces) — this is what turns\nthe engagement view into a step-1-vs-step-4 drop-off, and what the per-email open/reply\nrates are computed from.\n\nSteps are STATIC per-sequence definitions, so this is fetched ONCE, unfiltered, and filtered\ndown to our sequences in the mapper. It is deliberately NOT inside any loop: doing that in\nthe old combined workflow caused both the \"no branch with index 1\" error and a bug where\nevery iteration re-fetched chunk 1.\n\nSequence ids are read from outreach_sequence, so run outreach_sync_sequences first (the\nmapper throws a clear error if that table is empty rather than writing nothing silently).\n\nIdempotent: upsert on id.",
+        "width": 520,
+        "height": 420
+      },
+      "id": "note",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: Daily": {
+      "main": [
+        [
+          {
+            "node": "Load Sequence IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Sequence IDs": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Sequence Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Sequence Steps": {
+      "main": [
+        [
+          {
+            "node": "Map Sequence Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Sequence Steps": {
+      "main": [
+        [
+          {
+            "node": "Upsert outreach_sequence_step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert outreach_sequence_step": {
+      "main": [
+        [
+          {
+            "node": "Write data_quality_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false
+  }
+}

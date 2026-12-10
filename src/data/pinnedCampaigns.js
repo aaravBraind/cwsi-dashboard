@@ -54,6 +54,8 @@
 //   701Tm00000ZKcd1IAD  2026 - Apple for Enterprise Tech Deep Dive 2025 Whitepaper (variant, no activity)
 //   701Tm00000ZKsmVIAT  2026 - Apple for Enterprise 2025 Whitepaper (variant, no activity)
 
+import { REPORTING_YEAR } from './constants'
+
 export const CURATED_CAMPAIGNS = [
   // ── Q1 (4) ──
   { id: 'samenwerkingsdag-zorg', quarter: 'Q1', label: 'Samenwerkingsdag Zorg', keys: ['701Si00000Tyxu9IAB'] },
@@ -183,7 +185,12 @@ export const EMAIL_FAMILIES = [
 ]
 
 // The families in scope for the selected quarter pill ('ytd' = all of them).
+// The four families are the client's 2026 list. Another year has no list until the client
+// supplies one, so the Email page reads empty for it rather than re-showing 2026 campaigns.
+export const EMAIL_LIST_YEAR = 2026
+
 export function emailFamiliesFor(quarter) {
+  if (REPORTING_YEAR !== EMAIL_LIST_YEAR) return []
   if (!quarter || quarter === 'ytd') return EMAIL_FAMILIES
   const q = String(quarter).toUpperCase()
   return EMAIL_FAMILIES.filter((f) => f.quarter === q)

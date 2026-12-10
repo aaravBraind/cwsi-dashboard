@@ -96,6 +96,13 @@ export const MEETINGS_TARGET_PER_QUARTER = 100
 export const MARKETING_BUDGET_EUR = 466_394.92
 export const MDF_BUDGET_EUR = 86_394.92
 
+// Annual budget per reporting year (year picker). Add a year when CWSI supplies it; until
+// then the Budget page shows actual spend for that year and says the budget is not set.
+export const ANNUAL_BUDGETS_EUR = {
+  2026: { total: MARKETING_BUDGET_EUR, mdf: MDF_BUDGET_EUR },
+}
+export const budgetForYear = (year) => ANNUAL_BUDGETS_EUR[year] || null
+
 // NOTE: there is intentionally NO hardcoded fallback FX rate. The live ECB rate
 // is fetched + pinned per day in src/data/fx.js. If the API is unavailable, the
 // UI shows amounts in their NATIVE currency (EUR) rather than converting at a

@@ -237,6 +237,9 @@ body::before{
 }
 .quarter-pills button:hover{color:var(--text);}
 .quarter-pills button.on{background:var(--elevated);color:#fff;box-shadow:0 1px 0 rgba(255,255,255,0.04) inset;}
+/* A quarter of the selected year that has not started yet: still selectable, visibly dimmed. */
+.quarter-pills button.future:not(.on){opacity:0.45;}
+.year-pills button{font-variant-numeric:tabular-nums;}
 
 /* TRAFFIC LIGHT — uniform application */
 .tl{
@@ -1253,7 +1256,8 @@ button.nav-item{appearance:none;background:none;border:0;width:100%;text-align:l
 .rq-what span,.rq-who span{display:block;}
 .rq-type{font-size:11.5px;color:var(--text-3);}
 .rq-problem{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.rq-table th:nth-child(3),.rq-table td:nth-child(3){width:120px;}
+.rq-table th:nth-child(3),.rq-table td:nth-child(3){width:150px;}
+.rq-table .chip,.rq-badges .chip{white-space:nowrap;}
 .rq-table th:nth-child(4),.rq-table td:nth-child(4){width:180px;}
 .rq-table th:nth-child(5),.rq-table td:nth-child(5){width:120px;}
 .rq-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:48px 16px;text-align:center;color:var(--text-3);font-size:13px;}

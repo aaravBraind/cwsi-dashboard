@@ -2,7 +2,8 @@ import { useMarketingSpend, useDataFreshness } from '../hooks/useDashboardData'
 import { useFilters } from '../filters/FilterContext'
 import { Loading, ErrorState, EmptyState } from './States'
 import { eur } from '../data/format'
-import { MARKETING_BUDGET_EUR, MDF_BUDGET_EUR } from '../data/thresholds'
+import { budgetForYear } from '../data/thresholds'
+import { REPORTING_YEAR } from '../data/constants'
 import Explain from './Explain'
 
 // Budget-vs-actual + spend-by-category/region from v_marketing_spend (EUR native).
@@ -22,15 +23,21 @@ export default function MarketingBudget({ compact = false }) {
   if (q.isLoading) return <Loading label="Loading marketing budget…" />
   if (q.isError) return <ErrorState error={q.error} />
   if (!q.data || !q.data.hasData)
-    return <EmptyState message="No marketing spend for this region / quarter." />
+    return <EmptyState message={`No marketing spend for this region / quarter of ${REPORTING_YEAR}.`} />
 
   const d = q.data
   const m = eur // EUR native — the board's reporting currency
 
   const fySpent = d.fy?.netActual ?? d.netActual
   const fyMdfSpent = d.fy?.mdfSpend ?? 0
-  const util = fySpent / MARKETING_BUDGET_EUR
-  const mdfUtil = fyMdfSpent / MDF_BUDGET_EUR
+  // The budget of the SELECTED year; null until CWSI supplies it (thresholds.js).
+  const budget = budgetForYear(REPORTING_YEAR)
+  const BUDGET = budget?.total ?? null
+  const MDF = budget?.mdf ?? null
+  const util = BUDGET ? fySpent / BUDGET : null
+  const mdfUtil = MDF ? fyMdfSpent / MDF : null
+  const usedChip = (u) => (u == null ? 'not set' : `${(u * 100).toFixed(0)}% used`)
+  const notSet = `No ${REPORTING_YEAR} budget supplied yet`
 
   // Budget-tracker freshness (W4): the spend sync went stale for two months and read as
   // "spend looks too low" — so the sync date is now on the face of the page, with a loud
@@ -88,14 +95,14 @@ export default function MarketingBudget({ compact = false }) {
           <div className="kpi-head">
             <div className="kpi-icn amber"><svg className="icon icon-lg" viewBox="0 0 24 24"><path d="M3 3v18h18" /><path d="M7 12l3-3 4 4 5-6" /></svg></div>
             <span className="tl neu">
-              <span className="tl-dot" />{`${(util * 100).toFixed(0)}% used`}
+              <span className="tl-dot" />{usedChip(util)}
             </span>
           </div>
           <div className="kpi-label">Annual Budget</div>
-          <div className="kpi-val">{m(MARKETING_BUDGET_EUR)}</div>
+          <div className="kpi-val">{BUDGET != null ? m(BUDGET) : '—'}</div>
           <div className="kpi-sub">
             <span className="kpi-target">
-              {m(MARKETING_BUDGET_EUR - fySpent)} remaining
+              {BUDGET != null ? `${m(BUDGET - fySpent)} remaining` : notSet}
             </span>
           </div>
         </div>
@@ -103,13 +110,13 @@ export default function MarketingBudget({ compact = false }) {
         <div className="kpi">
           <div className="kpi-head">
             <div className="kpi-icn"><svg className="icon icon-lg" viewBox="0 0 24 24"><path d="M20 12V8a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14" /><circle cx="16" cy="12" r="1.5" /><path d="M22 10v4a2 2 0 0 1-2 2" /></svg></div>
-            <span className="tl neu"><span className="tl-dot" />{`${(mdfUtil * 100).toFixed(0)}% used`}</span>
+            <span className="tl neu"><span className="tl-dot" />{usedChip(mdfUtil)}</span>
           </div>
           <div className="kpi-label">MDF Available</div>
-          <div className="kpi-val">{m(MDF_BUDGET_EUR)}</div>
+          <div className="kpi-val">{MDF != null ? m(MDF) : '—'}</div>
           <div className="kpi-sub">
             <span className="kpi-target">
-              {m(MDF_BUDGET_EUR - fyMdfSpent)} remaining
+              {MDF != null ? `${m(MDF - fyMdfSpent)} remaining` : notSet}
             </span>
           </div>
         </div>
@@ -144,8 +151,14 @@ export default function MarketingBudget({ compact = false }) {
             </div>
             <div className="panel-body">
               <div className="bar-list">
-                <UtilBar label="Total budget" spent={fySpent} budget={MARKETING_BUDGET_EUR} />
-                <UtilBar label="of which MDF" spent={fyMdfSpent} budget={MDF_BUDGET_EUR} />
+                {BUDGET != null ? (
+                  <>
+                    <UtilBar label="Total budget" spent={fySpent} budget={BUDGET} />
+                    <UtilBar label="of which MDF" spent={fyMdfSpent} budget={MDF} />
+                  </>
+                ) : (
+                  <div className="panel-note">{notSet}: utilisation appears once CWSI supplies the {REPORTING_YEAR} budget and MDF.</div>
+                )}
               </div>
             </div>
           </div>

@@ -2,7 +2,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## GSC -> fact_seo_daily + fact_seo_page_daily (PAGINATED)\n\nPROPERTY: URL-prefix  https://cwsisecurity.com/  (no www, trailing slash).\nNO domain property exists, so 'sc-domain:...' will 403.\n\nGSC retains ~16 months only. Earliest available ~Feb 2025 - 2024 data is NOT retrievable via the API.\n\nBOTH query nodes paginate on startRow (25k rows/page, stop when a page < 25k, hard cap 80 requests).\n\nDAILY: leave lookback_days = 7.\nONE-TIME BACKFILL: set lookback_days = 490 (~16 months), run manually once, confirm rows, then SET IT BACK TO 7. If you forget, the daily run just re-pulls 16 months each day (idempotent, but heavy).\n\nAFTER IMPORT:\n1. 'Config' gsc_site_url already = https://cwsisecurity.com/ .\n2. Select the Google OAuth2 cred (scope webmasters.readonly) on both GSC HTTP nodes.\n3. GSC lags ~2 days; window ends today-2.",
+        "content": "## GSC -> fact_seo_daily + fact_seo_page_daily (PAGINATED)\n\nPROPERTY: Domain  sc-domain:cwsisecurity.com  (covers the root AND all subdomains incl. insights.cwsisecurity.com).\nPREREQ: the Domain property must be verified in Search Console (one DNS TXT record) AND the n8n Google account granted access, otherwise the API 403s. Was URL-prefix https://cwsisecurity.com/ (backup .pre-gsc-domain-bak).\n\nGSC retains ~16 months only. Earliest available ~Feb 2025 - 2024 data is NOT retrievable via the API.\n\nBOTH query nodes paginate on startRow (25k rows/page, stop when a page < 25k, hard cap 80 requests).\n\nDAILY: leave lookback_days = 7.\nONE-TIME BACKFILL: set lookback_days = 490 (~16 months), run manually once, confirm rows, then SET IT BACK TO 7. If you forget, the daily run just re-pulls 16 months each day (idempotent, but heavy).\n\nAFTER IMPORT:\n1. 'Config' gsc_site_url = sc-domain:cwsisecurity.com (Domain property — verify it first).\n2. Select the Google OAuth2 cred (scope webmasters.readonly) on both GSC HTTP nodes.\n3. GSC lags ~2 days; window ends today-2.",
         "height": 440,
         "width": 480
       },
@@ -41,7 +41,7 @@
             {
               "id": "a1",
               "name": "gsc_site_url",
-              "value": "https://cwsisecurity.com/",
+              "value": "sc-domain:cwsisecurity.com",
               "type": "string"
             },
             {
@@ -107,11 +107,14 @@
           "id": "aGp39YlpqVwDaBTl",
           "name": "CWSI Oauth"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "// GSC date x country (ALL pages) -> fact_seo_daily rows at date x region grain.\nconst items = $input.all();\nlet rows = [];\nfor (const it of items) { rows = rows.concat((it.json && it.json.rows) || []); }\n\n// GSC country dimension is ISO 3166-1 alpha-3, lowercase\nfunction regionFromAlpha3(cc) {\n  const c = String(cc || '').toLowerCase();\n  if (['gbr', 'irl', 'imn', 'ggy', 'jey'].includes(c)) return 'UKI';\n  if (['bel', 'lux'].includes(c)) return 'BeLux';\n  if (c === 'nld') return 'NL';\n  return 'UNASSIGNED';\n}\n\nconst agg = {};\nlet issues = 0;\nfor (const r of rows) {\n  const keys = r.keys || [];\n  const date = String(keys[0] || '');\n  if (date.length !== 10) { issues++; continue; }\n  const region = regionFromAlpha3(keys[1]);\n  const k = date + '|' + region;\n  if (!agg[k]) {\n    agg[k] = { activity_date: date, region_code: region, clicks: 0, impressions: 0,\n      pos_weight: 0, source: 'gsc' };\n  }\n  const a = agg[k];\n  const impr = Number(r.impressions) || 0;\n  a.clicks += Number(r.clicks) || 0;\n  a.impressions += impr;\n  a.pos_weight += (Number(r.position) || 0) * impr;\n}\n\nconst out = Object.values(agg).map((a) => ({\n  activity_date: a.activity_date,\n  region_code: a.region_code,\n  clicks: a.clicks,\n  impressions: a.impressions,\n  ctr: a.impressions ? Number((a.clicks / a.impressions).toFixed(6)) : 0,\n  avg_position: a.impressions ? Number((a.pos_weight / a.impressions).toFixed(2)) : 0,\n  source: a.source\n}));\nif (out.length === 0) {\n  throw new Error('GSC returned 0 usable rows - check site URL format (sc-domain: vs URL-prefix), access grant and date range');\n}\nconst meta = { rows_in: rows.length, issues: issues, pages: items.length };\nreturn out.map((json) => ({ json: Object.assign({}, json, { _meta: meta }) }));"
+        "jsCode": "// Search Console property for this workflow. Part of the fact grain since 24 Aug —\n// without it a second property's rows collide with the first's and overwrite them.\nconst SITE = \"sc-domain:cwsisecurity.com\";\n// GSC date x country (ALL pages) -> fact_seo_daily rows at date x region grain.\nconst items = $input.all();\nlet rows = [];\nfor (const it of items) { rows = rows.concat((it.json && it.json.rows) || []); }\n\n// GSC country dimension is ISO 3166-1 alpha-3, lowercase\nfunction regionFromAlpha3(cc) {\n  const c = String(cc || '').toLowerCase();\n  if (['gbr', 'irl', 'imn', 'ggy', 'jey'].includes(c)) return 'UKI';\n  if (['bel', 'lux'].includes(c)) return 'BeLux';\n  if (c === 'nld') return 'NL';\n  return 'UNASSIGNED';\n}\n\nconst agg = {};\nlet issues = 0;\nfor (const r of rows) {\n  const keys = r.keys || [];\n  const date = String(keys[0] || '');\n  if (date.length !== 10) { issues++; continue; }\n  const region = regionFromAlpha3(keys[1]);\n  const k = date + '|' + region;\n  if (!agg[k]) {\n    agg[k] = { activity_date: date, region_code: region, clicks: 0, impressions: 0,\n      pos_weight: 0, source: 'gsc' };\n  }\n  const a = agg[k];\n  const impr = Number(r.impressions) || 0;\n  a.clicks += Number(r.clicks) || 0;\n  a.impressions += impr;\n  a.pos_weight += (Number(r.position) || 0) * impr;\n}\n\nconst out = Object.values(agg).map((a) => ({\n  activity_date: a.activity_date,\n  region_code: a.region_code,\n  clicks: a.clicks,\n  impressions: a.impressions,\n  ctr: a.impressions ? Number((a.clicks / a.impressions).toFixed(6)) : 0,\n  avg_position: a.impressions ? Number((a.pos_weight / a.impressions).toFixed(2)) : 0,\n  source: a.source,\n  site_url: SITE,\n}));\nif (out.length === 0) {\n  throw new Error('GSC returned 0 usable rows - check site URL format (sc-domain: vs URL-prefix), access grant and date range');\n}\nconst meta = { rows_in: rows.length, issues: issues, pages: items.length };\nreturn out.map((json) => ({ json: Object.assign({}, json, { _meta: meta }) }));"
       },
       "id": "289f989e-feca-47c7-8423-4b236c5c59b7",
       "name": "Build SEO Rows",
@@ -125,10 +128,10 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fact_seo_daily\n  (activity_date, region_id, clicks, impressions, ctr, avg_position, source)\nVALUES (\n  $1,\n  (SELECT region_id FROM dim_region WHERE region_code = $2),\n  $3, $4, $5, $6, $7)\nON CONFLICT ON CONSTRAINT uq_fact_seo_grain DO UPDATE SET\n  clicks = EXCLUDED.clicks,\n  impressions = EXCLUDED.impressions,\n  ctr = EXCLUDED.ctr,\n  avg_position = EXCLUDED.avg_position,\n  loaded_at = now();",
+        "query": "INSERT INTO fact_seo_daily\n  (activity_date, region_id, clicks, impressions, ctr, avg_position, source, site_url)\nVALUES (\n  $1,\n  (SELECT region_id FROM dim_region WHERE region_code = $2),\n  $3, $4, $5, $6, $7, $8)\nON CONFLICT ON CONSTRAINT uq_fact_seo_grain DO UPDATE SET\n  clicks = EXCLUDED.clicks,\n  impressions = EXCLUDED.impressions,\n  ctr = EXCLUDED.ctr,\n  avg_position = EXCLUDED.avg_position,\n  loaded_at = now();",
         "options": {
           "queryBatching": "independently",
-          "queryReplacement": "={{ [$json.activity_date, $json.region_code, $json.clicks, $json.impressions, $json.ctr, $json.avg_position, $json.source] }}"
+          "queryReplacement": "={{ [$json.activity_date, $json.region_code, $json.clicks, $json.impressions, $json.ctr, $json.avg_position, $json.source, $json.site_url] }}"
         }
       },
       "id": "8941b682-6770-4807-80c5-7154105df7b9",
@@ -191,11 +194,14 @@
           "id": "aGp39YlpqVwDaBTl",
           "name": "CWSI Oauth"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "// GSC date x page (ALL pages) -> fact_seo_page_daily rows.\nconst items = $input.all();\nlet rows = [];\nfor (const it of items) { rows = rows.concat((it.json && it.json.rows) || []); }\nconst out = [];\nlet issues = 0;\nfor (const r of rows) {\n  const keys = r.keys || [];\n  const date = String(keys[0] || '');\n  const page = String(keys[1] || '');\n  if (date.length !== 10 || !page) { issues++; continue; }\n  out.push({\n    activity_date: date,\n    page: page,\n    clicks: Number(r.clicks) || 0,\n    impressions: Number(r.impressions) || 0,\n    ctr: Number(r.ctr) || 0,\n    avg_position: Number((Number(r.position) || 0).toFixed(2)),\n    source: 'gsc'\n  });\n}\nif (out.length === 0) {\n  throw new Error('GSC top-pages query returned 0 usable rows - check site URL and access');\n}\nconst meta = { rows_in: rows.length, issues: issues, pages: items.length };\nreturn out.map((json) => ({ json: Object.assign({}, json, { _meta: meta }) }));"
+        "jsCode": "// Search Console property for this workflow. Part of the fact grain since 24 Aug —\n// without it a second property's rows collide with the first's and overwrite them.\nconst SITE = \"sc-domain:cwsisecurity.com\";\n// GSC date x page (ALL pages) -> fact_seo_page_daily rows.\nconst items = $input.all();\nlet rows = [];\nfor (const it of items) { rows = rows.concat((it.json && it.json.rows) || []); }\nconst out = [];\nlet issues = 0;\nfor (const r of rows) {\n  const keys = r.keys || [];\n  const date = String(keys[0] || '');\n  const page = String(keys[1] || '');\n  if (date.length !== 10 || !page) { issues++; continue; }\n  out.push({\n    activity_date: date,\n    page: page,\n    clicks: Number(r.clicks) || 0,\n    impressions: Number(r.impressions) || 0,\n    ctr: Number(r.ctr) || 0,\n    avg_position: Number((Number(r.position) || 0).toFixed(2)),\n    source: 'gsc',\n    site_url: SITE,\n  });\n}\nif (out.length === 0) {\n  throw new Error('GSC top-pages query returned 0 usable rows - check site URL and access');\n}\nconst meta = { rows_in: rows.length, issues: issues, pages: items.length };\nreturn out.map((json) => ({ json: Object.assign({}, json, { _meta: meta }) }));"
       },
       "id": "28801fcc-945c-4752-8118-780efa405373",
       "name": "Build Page Rows",
@@ -209,10 +215,10 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO fact_seo_page_daily\n  (activity_date, page, clicks, impressions, ctr, avg_position, source)\nVALUES ($1, $2, $3, $4, $5, $6, $7)\nON CONFLICT ON CONSTRAINT uq_fact_seo_page_grain DO UPDATE SET\n  clicks = EXCLUDED.clicks,\n  impressions = EXCLUDED.impressions,\n  ctr = EXCLUDED.ctr,\n  avg_position = EXCLUDED.avg_position,\n  loaded_at = now();",
+        "query": "INSERT INTO fact_seo_page_daily\n  (activity_date, page, clicks, impressions, ctr, avg_position, source, site_url)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8)\nON CONFLICT ON CONSTRAINT uq_fact_seo_page_grain DO UPDATE SET\n  clicks = EXCLUDED.clicks,\n  impressions = EXCLUDED.impressions,\n  ctr = EXCLUDED.ctr,\n  avg_position = EXCLUDED.avg_position,\n  loaded_at = now();",
         "options": {
           "queryBatching": "independently",
-          "queryReplacement": "={{ [$json.activity_date, $json.page, $json.clicks, $json.impressions, $json.ctr, $json.avg_position, $json.source] }}"
+          "queryReplacement": "={{ [$json.activity_date, $json.page, $json.clicks, $json.impressions, $json.ctr, $json.avg_position, $json.source, $json.site_url] }}"
         }
       },
       "id": "8be89a77-2b84-4ee8-b1e1-104c1107f715",
@@ -349,5 +355,6 @@
   "pinData": {},
   "meta": {
     "instanceId": "a95cb778eae0663b4dfe0798e4303eb96d7283a0fa7c7bd7d64566afea813e43"
-  }
+  },
+  "name": "search_console_ingest"
 }

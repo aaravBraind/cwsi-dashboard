@@ -23,18 +23,20 @@ import {
 } from './metricNarrative'
 import { METHODOLOGY } from './methodology'
 import { download } from './exporters'
+import { REPORTING_YEAR } from './constants'
 
-const PERIODS = [
-  ['q1', 'Q1 2026'],
-  ['q2', 'Q2 2026'],
-  ['q3', 'Q3 2026'],
-  ['q4', 'Q4 2026'],
-  ['ytd', 'Year to date 2026'],
+// Periods of the selected reporting year (a function: the year follows the year picker).
+const periods = () => [
+  ['q1', `Q1 ${REPORTING_YEAR}`],
+  ['q2', `Q2 ${REPORTING_YEAR}`],
+  ['q3', `Q3 ${REPORTING_YEAR}`],
+  ['q4', `Q4 ${REPORTING_YEAR}`],
+  ['ytd', `Year to date ${REPORTING_YEAR}`],
 ]
 
 // Lifetime figures (Outreach engagement) have no real quarterly split, so they are shown once.
 const TO_DATE = [['ytd', 'To date (lifetime)']]
-const periodsFor = (key) => (METRIC_SOURCES[key]?.lifetime ? TO_DATE : PERIODS)
+const periodsFor = (key) => (METRIC_SOURCES[key]?.lifetime ? TO_DATE : periods())
 
 const eur = (n) => `€${Number(n).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const num = (n) => Number(n).toLocaleString('en-GB')
@@ -107,13 +109,13 @@ export async function generateCompositionReport({ region = 'all', onProgress } =
 
   // ---- Summary: every figure, every period, on one page --------------------
   md += `\n# At a glance\n\nEvery figure across all four periods. The detail follows.\n\n`
-  md += `| Figure | Q1 2026 | Q2 2026 | Q3 2026 | Year to date |\n|---|---|---|---|---|\n`
+  md += `| Figure | Q1 ${REPORTING_YEAR} | Q2 ${REPORTING_YEAR} | Q3 ${REPORTING_YEAR} | Year to date |\n|---|---|---|---|---|\n`
   for (const [section, keys] of SECTIONS) {
     const present = keys.filter((k) => METRIC_SOURCES[k])
     if (!present.length) continue
     md += `| **${section}** | | | | |\n`
     for (const key of present) {
-      const cells = PERIODS.map(([q]) => {
+      const cells = periods().map(([q]) => {
         // A lifetime figure fills only the year-to-date column; the quarters say why they are empty.
         if (METRIC_SOURCES[key]?.lifetime && q !== 'ytd') return 'to date only'
         const d = data[key]?.[q]
@@ -251,6 +253,6 @@ export async function generateCompositionReport({ region = 'all', onProgress } =
   md += `construction. Re-generate from **Export → Full Calculation & Composition Report**.*\n`
 
   download(md, `CWSI-full-report-${region.toLowerCase()}-${today}.md`, 'text/markdown;charset=utf-8')
-  return { figures: wanted.length, periods: PERIODS.length, bytes: md.length }
+  return { figures: wanted.length, periods: periods().length, bytes: md.length }
 }
 

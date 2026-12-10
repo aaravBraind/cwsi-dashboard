@@ -1,0 +1,705 @@
+{
+  "name": "outreach_report_sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 5,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "or-0001",
+      "name": "Schedule: Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/sequences?include=owner&page%5Bsize%5D=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "or-0002",
+      "name": "Outreach: Sequences",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---- shared helpers (duplicated per Code node; n8n has no shared module) ----\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  // seller: text after the last \" - \", with any leading region token stripped\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { const v = a ? a[k] : null; return v == null ? null : (Number(v) || 0); }\nfunction ts(v) { return v ? String(v) : null; }\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\n// Every mapper returns at least one row. A row whose id is null is a SENTINEL: the\n// upsert SQL is `... SELECT $1 ... WHERE $1 IS NOT NULL`, so it writes nothing. This\n// keeps the batch loop moving when a chunk legitimately has no data (BeLux/NL have\n// prospects assigned but nothing sent yet, so their mailing pages come back empty).\nfunction orSentinel(rows, shape) {\n  return rows.length ? rows : [{ json: shape }];\n}\n// Flatten every page of a paginated Outreach response into one data[] + included[].\nfunction pages(items) {\n  const data = [], included = [];\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) data.push(...b.data); else if (b.data) data.push(b.data);\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included };\n}\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\n// /sequences -> outreach_sequence rows. Only CWSI sequences; test/dummy dropped.\n// Seller comes from the sequence OWNER where include=owner resolved it (that is how we\n// get \"Barry-John\" rather than the \"Barry\" some sequence names carry); the name parse\n// is the fallback.\nconst { data, included } = pages($input.all());\nconst userById = {};\nfor (const inc of included) {\n  if (inc.type === 'user') {\n    const a = inc.attributes || {};\n    userById[String(inc.id)] = a.firstName || null;\n  }\n}\nconst rows = [];\nfor (const seq of data) {\n  if (!seq || seq.id == null) continue;\n  const a = seq.attributes || {};\n  const name = a.name || '';\n  if (!/cwsi/i.test(name)) continue;\n  if (SKIP.test(name)) continue;\n  const c = classify(name);\n  const ownerId = rel(seq, 'owner');\n  rows.push({ json: {\n    id: String(seq.id),\n    name: name.trim(),\n    programme: c.programme,\n    region_code: c.region,\n    seller: (ownerId && userById[ownerId]) || c.seller,\n    owner_user_id: ownerId,\n    enabled: a.enabled == null ? null : !!a.enabled,\n    created_at: ts(a.createdAt),\n    step_count: num(a, 'sequenceStepCount'),\n    schedule_count: num(a, 'scheduleCount'),\n    deliver_count: num(a, 'deliverCount'),\n    open_count: num(a, 'openCount'),\n    click_count: num(a, 'clickCount'),\n    reply_count: num(a, 'replyCount'),\n    bounce_count: num(a, 'bounceCount'),\n    opt_out_count: num(a, 'optOutCount'),\n    failure_count: num(a, 'failureCount'),\n    positive_reply_count: num(a, 'positiveReplyCount'),\n    neutral_reply_count: num(a, 'neutralReplyCount'),\n    negative_reply_count: num(a, 'negativeReplyCount'),\n  }});\n}\nif (!rows.length) throw new Error('No CWSI sequences returned — check the Outreach credential and the /sequences call.');\nreturn rows;\n"
+      },
+      "id": "or-0003",
+      "name": "Map Sequences",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach_sequence\n  (id, name, programme, region_code, seller, owner_user_id, enabled, created_at, step_count, schedule_count, deliver_count, open_count, click_count, reply_count, bounce_count, opt_out_count, failure_count, positive_reply_count, neutral_reply_count, negative_reply_count, loaded_at)\nSELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::boolean, $8::timestamptz, $9::int, $10::int, $11::int, $12::int, $13::int, $14::int, $15::int, $16::int, $17::int, $18::int, $19::int, $20::int, now()\nWHERE $1 IS NOT NULL\nON CONFLICT (id) DO UPDATE SET\n  name = EXCLUDED.name,\n  programme = EXCLUDED.programme,\n  region_code = EXCLUDED.region_code,\n  seller = EXCLUDED.seller,\n  owner_user_id = EXCLUDED.owner_user_id,\n  enabled = EXCLUDED.enabled,\n  created_at = EXCLUDED.created_at,\n  step_count = EXCLUDED.step_count,\n  schedule_count = EXCLUDED.schedule_count,\n  deliver_count = EXCLUDED.deliver_count,\n  open_count = EXCLUDED.open_count,\n  click_count = EXCLUDED.click_count,\n  reply_count = EXCLUDED.reply_count,\n  bounce_count = EXCLUDED.bounce_count,\n  opt_out_count = EXCLUDED.opt_out_count,\n  failure_count = EXCLUDED.failure_count,\n  positive_reply_count = EXCLUDED.positive_reply_count,\n  neutral_reply_count = EXCLUDED.neutral_reply_count,\n  negative_reply_count = EXCLUDED.negative_reply_count,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.id, $json.name, $json.programme, $json.region_code, $json.seller, $json.owner_user_id, $json.enabled, $json.created_at, $json.step_count, $json.schedule_count, $json.deliver_count, $json.open_count, $json.click_count, $json.reply_count, $json.bounce_count, $json.opt_out_count, $json.failure_count, $json.positive_reply_count, $json.neutral_reply_count, $json.negative_reply_count] }}"
+        }
+      },
+      "id": "or-0004",
+      "name": "Upsert outreach_sequence",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/users?page%5Bsize%5D=500",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "or-0005",
+      "name": "Outreach: Users",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---- shared helpers (duplicated per Code node; n8n has no shared module) ----\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  // seller: text after the last \" - \", with any leading region token stripped\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { const v = a ? a[k] : null; return v == null ? null : (Number(v) || 0); }\nfunction ts(v) { return v ? String(v) : null; }\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\n// Every mapper returns at least one row. A row whose id is null is a SENTINEL: the\n// upsert SQL is `... SELECT $1 ... WHERE $1 IS NOT NULL`, so it writes nothing. This\n// keeps the batch loop moving when a chunk legitimately has no data (BeLux/NL have\n// prospects assigned but nothing sent yet, so their mailing pages come back empty).\nfunction orSentinel(rows, shape) {\n  return rows.length ? rows : [{ json: shape }];\n}\n// Flatten every page of a paginated Outreach response into one data[] + included[].\nfunction pages(items) {\n  const data = [], included = [];\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) data.push(...b.data); else if (b.data) data.push(b.data);\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included };\n}\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\n// /users -> outreach_user. Gives us the seller display names and lets the report\n// attribute a mailing to whoever actually sent it.\nconst { data } = pages($input.all());\nconst rows = [];\nfor (const u of data) {\n  if (!u || u.id == null) continue;\n  const a = u.attributes || {};\n  const full = [a.firstName, a.lastName].filter(Boolean).join(' ').trim() || (a.name || null);\n  rows.push({ json: {\n    id: String(u.id), first_name: a.firstName || null, last_name: a.lastName || null,\n    full_name: full, email: a.email || null, title: a.title || null,\n  }});\n}\nreturn orSentinel(rows, { id: null, first_name: null, last_name: null, full_name: null, email: null, title: null });\n"
+      },
+      "id": "or-0006",
+      "name": "Map Users",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach_user\n  (id, first_name, last_name, full_name, email, title, loaded_at)\nSELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, now()\nWHERE $1 IS NOT NULL\nON CONFLICT (id) DO UPDATE SET\n  first_name = EXCLUDED.first_name,\n  last_name = EXCLUDED.last_name,\n  full_name = EXCLUDED.full_name,\n  email = EXCLUDED.email,\n  title = EXCLUDED.title,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.id, $json.first_name, $json.last_name, $json.full_name, $json.email, $json.title] }}"
+        }
+      },
+      "id": "or-0007",
+      "name": "Upsert outreach_user",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1100,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Outreach deprecated filtering on relationship ATTRIBUTES, so the only way to scope\n// sequenceStates / mailings / sequenceSteps to our sequences is filter[sequence][id]\n// with an explicit id list. Chunked at 20 to keep URLs short and pages small.\n// SCOPE: sequenceStates + mailings are filtered to createdAt >= 2026-01-01 — this sync\n// feeds the 2026-only dashboard. The ALL-TIME programme report is outreach_report_export,\n// which is a separate workflow and deliberately unfiltered.\n//\n// IDs come from Map Sequences, NOT from $input. This node sits downstream of\n// \"Upsert outreach_user\", whose postgres executeQuery returns result objects with no\n// `id` — reading $input yielded an empty list, so this node emitted zero items and the\n// whole batch loop below it silently never ran (nothing written to sequence_state /\n// prospect / mailing / sequence_step). Read the sequence rows directly instead.\nconst CHUNK = 10;\nconst ids = $('Map Sequences').all().map((i) => i.json.id).filter(Boolean);\nif (!ids.length) {\n  throw new Error('Chunk Sequence IDs: no sequence ids from Map Sequences — nothing to fetch.');\n}\nconst out = [];\nfor (let i = 0; i < ids.length; i += CHUNK) {\n  out.push({ json: { ids: ids.slice(i, i + CHUNK).join(','), chunk: out.length + 1 } });\n}\nreturn out;\n"
+      },
+      "id": "or-0008",
+      "name": "Chunk Sequence IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "or-0009",
+      "name": "Loop Sequence Chunks",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.outreach.io/api/v2/mailings?filter%5Bsequence%5D%5Bid%5D={{ $('Chunk Context').first().json.ids }}&filter%5BcreatedAt%5D=2026-01-01T00%3A00%3A00Z..inf&page%5Bsize%5D=500",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "or-0015",
+      "name": "Outreach: Mailings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2860,
+        460
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---- shared helpers (duplicated per Code node; n8n has no shared module) ----\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  // seller: text after the last \" - \", with any leading region token stripped\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { const v = a ? a[k] : null; return v == null ? null : (Number(v) || 0); }\nfunction ts(v) { return v ? String(v) : null; }\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\n// Every mapper returns at least one row. A row whose id is null is a SENTINEL: the\n// upsert SQL is `... SELECT $1 ... WHERE $1 IS NOT NULL`, so it writes nothing. This\n// keeps the batch loop moving when a chunk legitimately has no data (BeLux/NL have\n// prospects assigned but nothing sent yet, so their mailing pages come back empty).\nfunction orSentinel(rows, shape) {\n  return rows.length ? rows : [{ json: shape }];\n}\n// Flatten every page of a paginated Outreach response into one data[] + included[].\nfunction pages(items) {\n  const data = [], included = [];\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) data.push(...b.data); else if (b.data) data.push(b.data);\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included };\n}\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\n// /mailings -> outreach_mailing. THE ground truth: one row per individual email, and\n// delivered_at is what every date window filters on. Sequence-level counters cannot be\n// sliced by time at all, which is the whole reason this table exists.\nconst { data } = pages($('Outreach: Mailings').all());\nconst rows = [];\nfor (const m of data) {\n  if (!m || m.id == null) continue;\n  const a = m.attributes || {};\n  rows.push({ json: {\n    id: String(m.id),\n    sequence_id: rel(m, 'sequence'),\n    sequence_step_id: rel(m, 'sequenceStep'),\n    prospect_id: rel(m, 'prospect'),\n    user_id: rel(m, 'user'),\n    mailbox_id: rel(m, 'mailbox'),\n    state: a.state || null,\n    mailing_type: a.mailingType || null,\n    subject: a.subject || null,\n    error_reason: a.errorReason || null,\n    scheduled_at: ts(a.scheduledAt),\n    delivered_at: ts(a.deliveredAt),\n    opened_at: ts(a.openedAt),\n    clicked_at: ts(a.clickedAt),\n    replied_at: ts(a.repliedAt),\n    bounced_at: ts(a.bouncedAt),\n    open_count: num(a, 'openCount'),\n    click_count: num(a, 'clickCount'),\n    reply_count: num(a, 'replyCount'),\n  }});\n}\nreturn orSentinel(rows, { id: null, sequence_id: null, sequence_step_id: null,\n  prospect_id: null, user_id: null, mailbox_id: null, state: null, mailing_type: null,\n  subject: null, error_reason: null, scheduled_at: null, delivered_at: null,\n  opened_at: null, clicked_at: null, replied_at: null, bounced_at: null,\n  open_count: null, click_count: null, reply_count: null });\n"
+      },
+      "id": "or-0016",
+      "name": "Map Mailings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        460
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach_mailing\n  (id, sequence_id, sequence_step_id, prospect_id, user_id, mailbox_id, state, mailing_type, subject, error_reason, scheduled_at, delivered_at, opened_at, clicked_at, replied_at, bounced_at, open_count, click_count, reply_count, loaded_at)\nSELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::timestamptz, $12::timestamptz, $13::timestamptz, $14::timestamptz, $15::timestamptz, $16::timestamptz, $17::int, $18::int, $19::int, now()\nWHERE $1 IS NOT NULL\nON CONFLICT (id) DO UPDATE SET\n  sequence_id = EXCLUDED.sequence_id,\n  sequence_step_id = EXCLUDED.sequence_step_id,\n  prospect_id = EXCLUDED.prospect_id,\n  user_id = EXCLUDED.user_id,\n  mailbox_id = EXCLUDED.mailbox_id,\n  state = EXCLUDED.state,\n  mailing_type = EXCLUDED.mailing_type,\n  subject = EXCLUDED.subject,\n  error_reason = EXCLUDED.error_reason,\n  scheduled_at = EXCLUDED.scheduled_at,\n  delivered_at = EXCLUDED.delivered_at,\n  opened_at = EXCLUDED.opened_at,\n  clicked_at = EXCLUDED.clicked_at,\n  replied_at = EXCLUDED.replied_at,\n  bounced_at = EXCLUDED.bounced_at,\n  open_count = EXCLUDED.open_count,\n  click_count = EXCLUDED.click_count,\n  reply_count = EXCLUDED.reply_count,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.id, $json.sequence_id, $json.sequence_step_id, $json.prospect_id, $json.user_id, $json.mailbox_id, $json.state, $json.mailing_type, $json.subject, $json.error_reason, $json.scheduled_at, $json.delivered_at, $json.opened_at, $json.clicked_at, $json.replied_at, $json.bounced_at, $json.open_count, $json.click_count, $json.reply_count] }}"
+        }
+      },
+      "id": "or-0017",
+      "name": "Upsert outreach_mailing",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3300,
+        460
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/sequenceSteps?page%5Bsize%5D=500",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "or-0018",
+      "name": "Outreach: Sequence Steps",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        3520,
+        460
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---- shared helpers (duplicated per Code node; n8n has no shared module) ----\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  // seller: text after the last \" - \", with any leading region token stripped\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { const v = a ? a[k] : null; return v == null ? null : (Number(v) || 0); }\nfunction ts(v) { return v ? String(v) : null; }\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\n// Every mapper returns at least one row. A row whose id is null is a SENTINEL: the\n// upsert SQL is `... SELECT $1 ... WHERE $1 IS NOT NULL`, so it writes nothing. This\n// keeps the batch loop moving when a chunk legitimately has no data (BeLux/NL have\n// prospects assigned but nothing sent yet, so their mailing pages come back empty).\nfunction orSentinel(rows, shape) {\n  return rows.length ? rows : [{ json: shape }];\n}\n// Flatten every page of a paginated Outreach response into one data[] + included[].\nfunction pages(items) {\n  const data = [], included = [];\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) data.push(...b.data); else if (b.data) data.push(b.data);\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included };\n}\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\n// /sequenceSteps -> outreach_sequence_step. Carries the step order, which is what turns\n// the mailing table into a step-1-vs-step-4 drop-off view.\n// Steps are static per-sequence definitions, so they are fetched ONCE after the loop\n// rather than per chunk — that removes the last reference to the multi-output loop node\n// (the \"no branch with index 1\" error) and the .first() bug that made every iteration\n// re-fetch chunk 1. The call is unfiltered, so keep only OUR sequences here.\nconst OURS = new Set($('Map Sequences').all().map((i) => String(i.json.id)));\nconst { data } = pages($('Outreach: Sequence Steps').all());\nconst rows = [];\nfor (const s of data) {\n  if (!s || s.id == null) continue;\n  if (!OURS.has(String(rel(s, 'sequence')))) continue;\n  const a = s.attributes || {};\n  rows.push({ json: {\n    id: String(s.id),\n    sequence_id: rel(s, 'sequence'),\n    step_order: num(a, 'order'),\n    step_type: a.stepType || null,\n    display_name: a.displayName || null,\n    schedule_count: num(a, 'scheduleCount'),\n    deliver_count: num(a, 'deliverCount'),\n    open_count: num(a, 'openCount'),\n    click_count: num(a, 'clickCount'),\n    reply_count: num(a, 'replyCount'),\n    bounce_count: num(a, 'bounceCount'),\n    opt_out_count: num(a, 'optOutCount'),\n  }});\n}\nreturn orSentinel(rows, { id: null, sequence_id: null, step_order: null, step_type: null,\n  display_name: null, schedule_count: null, deliver_count: null, open_count: null,\n  click_count: null, reply_count: null, bounce_count: null, opt_out_count: null });\n"
+      },
+      "id": "or-0019",
+      "name": "Map Sequence Steps",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3740,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach_sequence_step\n  (id, sequence_id, step_order, step_type, display_name, schedule_count, deliver_count, open_count, click_count, reply_count, bounce_count, opt_out_count, loaded_at)\nSELECT $1::text, $2::text, $3::int, $4::text, $5::text, $6::int, $7::int, $8::int, $9::int, $10::int, $11::int, $12::int, now()\nWHERE $1 IS NOT NULL\nON CONFLICT (id) DO UPDATE SET\n  sequence_id = EXCLUDED.sequence_id,\n  step_order = EXCLUDED.step_order,\n  step_type = EXCLUDED.step_type,\n  display_name = EXCLUDED.display_name,\n  schedule_count = EXCLUDED.schedule_count,\n  deliver_count = EXCLUDED.deliver_count,\n  open_count = EXCLUDED.open_count,\n  click_count = EXCLUDED.click_count,\n  reply_count = EXCLUDED.reply_count,\n  bounce_count = EXCLUDED.bounce_count,\n  opt_out_count = EXCLUDED.opt_out_count,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.id, $json.sequence_id, $json.step_order, $json.step_type, $json.display_name, $json.schedule_count, $json.deliver_count, $json.open_count, $json.click_count, $json.reply_count, $json.bounce_count, $json.opt_out_count] }}"
+        }
+      },
+      "id": "or-0020",
+      "name": "Upsert outreach_sequence_step",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3960,
+        460
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO data_quality_log (source, run_date, rows_in, rows_written, issues, issue_pct)\nSELECT 'outreach_report', CURRENT_DATE,\n       (SELECT count(*) FROM outreach_sequence),\n       (SELECT count(*) FROM outreach_sequence_state),\n       (SELECT count(*) FROM outreach_sequence) - (SELECT count(DISTINCT sequence_id) FROM outreach_sequence_state),\n       0;",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "id": "or-0021",
+      "name": "Write data_quality_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1760,
+        140
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## outreach_report_sync\n\nFeeds the **all-time Outreach report** (and any date window, which is the point).\n\n**Why it exists:** the older `outreach_ingestion` workflow stores Outreach's *lifetime counters* stamped with the run date. Those counters only ever grow and never decrement, so they cannot be sliced by time — a \"June only\" or \"last 7 days\" report is impossible from them.\n\nThis workflow lands the underlying **objects** instead: one row per mailing, per sequence state, per step. A mailing carries `delivered_at`, so any window is just a WHERE clause and all-time is no WHERE clause at all.\n\nRuns **weekly** — Outreach refresh tokens expire after 14 days idle, so a weekly run keeps the credential alive even when the report is only needed monthly.\n\nReads: `v_outreach_report_by_seller` / `_programme` / `_region` / `_sequence` / `_step`.\nLeaves the existing `fact_outreach_*` tables untouched — the dashboard still reads those.",
+        "height": 560,
+        "width": 520
+      },
+      "id": "or-0022",
+      "name": "Note 0022",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Sequence ids first — not optional\n\nOutreach deprecated filtering on relationship *attributes*, so `filter[sequence][name]` does not work on mailings. The only route is `filter[sequence][id]` with an explicit id list, which is why /sequences runs first and the ids are chunked (20 per call) through the batch loop below.\n\n**Do not add `filter[name]=CWSI` to the /sequences call.** Outreach's `filter[name]` is an EXACT match, not a substring search — it looks for a sequence literally named \"CWSI\" and returns an empty `data[]`. All sequences are fetched and the CWSI/test filtering happens in **Map Sequences** instead.",
+        "height": 240,
+        "width": 420
+      },
+      "id": "or-0023",
+      "name": "Note 0023",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Empty chunks must not stall the loop\n\nBeLux and NL have prospects assigned but nothing sent yet, so their mailing pages come back empty. A Code node returning zero items would leave the downstream Postgres node unexecuted and the batch loop would stall.\n\nSo every mapper returns at least one row, and a row with a null `id` is a **sentinel**: the upsert is `INSERT ... SELECT $1 ... WHERE $1 IS NOT NULL`, which writes nothing.",
+        "height": 300,
+        "width": 520
+      },
+      "id": "or-0024",
+      "name": "Note 0024",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2860,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parks the current chunk on a SINGLE-output node.\n// Nodes deeper in the loop body reference $('Chunk Context') instead of the\n// splitInBatches node, whose branch-1 run data disappears when a batch is empty.\nreturn [{ json: { ids: $json.ids, chunk: $json.chunk } }];\n"
+      },
+      "id": "or-0025",
+      "name": "Chunk Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_CHILD_WORKFLOW_ID",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ids": "={{ $json.ids }}",
+            "chunk": "={{ $json.chunk }}"
+          }
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "or-0026",
+      "name": "Run Chunk (sub-workflow)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        860,
+        480
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Outreach: Sequences": {
+      "main": [
+        [
+          {
+            "node": "Map Sequences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Sequences": {
+      "main": [
+        [
+          {
+            "node": "Upsert outreach_sequence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert outreach_sequence": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Users": {
+      "main": [
+        [
+          {
+            "node": "Map Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Users": {
+      "main": [
+        [
+          {
+            "node": "Upsert outreach_user",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert outreach_user": {
+      "main": [
+        [
+          {
+            "node": "Chunk Sequence IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk Sequence IDs": {
+      "main": [
+        [
+          {
+            "node": "Loop Sequence Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Sequence Chunks": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Sequence Steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chunk Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Sequence Steps": {
+      "main": [
+        [
+          {
+            "node": "Map Sequence Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Sequence Steps": {
+      "main": [
+        [
+          {
+            "node": "Upsert outreach_sequence_step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert outreach_sequence_step": {
+      "main": [
+        [
+          {
+            "node": "Write data_quality_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule: Daily": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Sequences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk Context": {
+      "main": [
+        [
+          {
+            "node": "Run Chunk (sub-workflow)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Chunk (sub-workflow)": {
+      "main": [
+        [
+          {
+            "node": "Loop Sequence Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "a95cb778eae0663b4dfe0798e4303eb96d7283a0fa7c7bd7d64566afea813e43"
+  }
+}

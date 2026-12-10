@@ -9,6 +9,7 @@ import EditableName from '../EditableName'
 import RegionSelect from '../RegionSelect'
 import CurrentVsOngoing from '../CurrentVsOngoing'
 import DealDrilldown from '../DealDrilldown'
+import { REPORTING_YEAR } from '../../data/constants'
 
 // Campaigns — the campaign-level / quarterly-theme view Margot asked for (X4/G3).
 // Every campaign rolls up into its overarching THEME (themes.js), shown "as a whole"
@@ -38,7 +39,7 @@ export default function Campaigns() {
       <div className="page-head">
         <div>
           <div className="page-title">Campaigns <span className="accent">by Theme</span></div>
-          <div className="page-sub">Quarterly themes as a whole, with their activities · Salesforce-attributed · FY2026</div>
+          <div className="page-sub">Quarterly themes as a whole, with their activities · Salesforce-attributed · FY{REPORTING_YEAR}</div>
         </div>
         <QuarterPills />
       </div>
@@ -75,7 +76,7 @@ export default function Campaigns() {
         <strong>started</strong> — the date in its name, otherwise its Salesforce Start Date. A campaign's{' '}
         <strong>end / close date is never used</strong>. The money against it is dated by the{' '}
         <strong>deal</strong> instead: an open opportunity counts in the quarter it was created, a won one in the
-        quarter it closed. So a Q1 activity can still be showing revenue in Q2 — and in 2026 to date most of the
+        quarter it closed. So a Q1 activity can still be showing revenue in Q2 — and in {REPORTING_YEAR} to date most of the
         revenue landing in a quarter comes from campaigns that started earlier. Rows are ordered by contribution,
         not by date. <Explain id="campaignDating" />
       </Callout>

@@ -13,6 +13,7 @@
 // (docs reference). Nothing here computes figures — it only presents the pack.
 
 import { hex, brand } from './brandKit'
+import { REPORTING_YEAR, targetsBasis } from './constants'
 
 // White CWSI wordmark (the artifact's cover logo), embedded so the render has no
 // external fetch. Injected at build from docs/cwsi.png.
@@ -397,14 +398,14 @@ export function pageShell({ title, eyebrow, h1, scopeLine, body }) {
 // Assemble the full self-contained Board Pack HTML for the renderer.
 export function buildBoardPackHtml(pack, generated, { region, quarter } = {}) {
   const meta = pack.meta || {}
-  const scopeLine = `${meta.regionLabel || 'All Regions'} · ${meta.quarterLabel || 'YTD'} · FY2026 · ${new Date().toISOString().slice(0, 10)}`
+  const scopeLine = `${meta.regionLabel || 'All Regions'} · ${meta.quarterLabel || 'YTD'} · FY${REPORTING_YEAR} · ${new Date().toISOString().slice(0, 10)}`
   const cards = pack.metrics.map(metricCard).join('')
 
   const kpiSection = `
     <section class="page-block">
       ${meta.provisionalTargets
-        ? `<div class="banner"><span>⚠</span><div><b>Some targets are still provisional.</b> Targets are the CWSI FY26 quarterly reforecast where one was supplied; any metric without one shows a BrainD placeholder, marked <i>provisional</i>. Actuals are live and trace-to-data verified. Status lights use the default 95% / 80% bands.</div></div>`
-        : `<div class="banner"><span>✓</span><div><b>Targets are the CWSI FY26 quarterly reforecast.</b> Actuals are live and trace-to-data verified. Status lights use the default 95% / 80% bands.</div></div>`}
+        ? `<div class="banner"><span>⚠</span><div><b>Some targets are still provisional.</b> Targets are the ${targetsBasis()} where one was supplied; any metric without one shows a BrainD placeholder, marked <i>provisional</i>. Actuals are live and trace-to-data verified. Status lights use the default 95% / 80% bands.</div></div>`
+        : `<div class="banner"><span>✓</span><div><b>Targets are the ${targetsBasis()}.</b> Actuals are live and trace-to-data verified. Status lights use the default 95% / 80% bands.</div></div>`}
       <div class="sec-head"><span class="rule"></span><h2>Top-line KPIs</h2></div>
       <div class="kpi-grid">${cards}</div>
     </section>`

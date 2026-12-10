@@ -5,6 +5,7 @@ import { num, eur, isNA } from '../../data/format'
 import Explain from '../Explain'
 import { useFilters } from '../../filters/FilterContext'
 import CurrentVsOngoing from '../CurrentVsOngoing'
+import { REPORTING_YEAR } from '../../data/constants'
 
 const ratePct = (r, d = 1) => (isNA(r) || r == null ? 'n/a' : `${(r * 100).toFixed(d)}%`)
 // W8 (Margot): on this page a missing funnel figure is a MEASURED ZERO ("I know that no
@@ -44,7 +45,7 @@ export default function Seo() {
         <div>
           <div className="page-title">Organic SEO</div>
           <div className="page-sub">
-            GA4 website traffic + Search Console search performance · live · FY2026
+            GA4 website traffic + Search Console search performance · live · FY{REPORTING_YEAR}
           </div>
         </div>
         <QuarterPills />

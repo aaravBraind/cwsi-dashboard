@@ -21,6 +21,7 @@ import {
   useOrganicTrafficGrowth,
 } from '../../hooks/useDashboardData'
 import { useFilters } from '../../filters/FilterContext'
+import { REPORTING_YEAR, targetsBasis } from '../../data/constants'
 import { eur, num } from '../../data/format'
 import { buildKpiRegisterRows, periodOf, scopeLabel, achievement } from '../../data/kpiRegister'
 import { I } from '../icons'
@@ -120,7 +121,7 @@ export default function KpiTracker() {
       <div className="page-head">
         <div>
           <div className="page-title">KPI <span className="accent">Tracker</span></div>
-          <div className="page-sub">Quarterly KPIs · live actuals where available · targets from the CWSI FY26 reforecast, editable · FY2026</div>
+          <div className="page-sub">Quarterly KPIs · live actuals where available · targets from the {targetsBasis()}, editable · FY{REPORTING_YEAR}</div>
         </div>
         <QuarterPills />
       </div>
@@ -164,6 +165,9 @@ function TargetCell({ kpiKey, row, period, scope }) {
   const [draft, setDraft] = useState('')
 
   if (!kpiKey || !row) return <span className="tgt-none">—</span>
+  // A year whose targets cannot be stored yet (per-year database update pending) reads "—".
+  if (row.readOnly && row[period] == null)
+    return <span className="tgt-none" title={`${row.year} targets can be entered once the per-year targets update is applied`}>—</span>
 
   const unit = row.unit
   const t = row[period]
@@ -316,7 +320,7 @@ function Register({ f, web, events, attendance, outreach, outreachMeetings, link
     <div className="panel">
       <div className="panel-head">
         <div className="left">
-          <div className="panel-title">Full KPI Register · FY2026</div>
+          <div className="panel-title">Full KPI Register · FY{REPORTING_YEAR}</div>
           <div className="panel-sub">
             {liveCount} of {kpiCount} live (Salesforce + GA4)
             {manualCount > 0 && ` · ${manualCount} entered by hand`} · n/a = data not available yet ·{' '}
@@ -329,7 +333,7 @@ function Register({ f, web, events, attendance, outreach, outreachMeetings, link
       <div className="kpi-banner">
         <svg className="icon b-icn" viewBox="0 0 24 24">{I.pencil}</svg>
         <div>
-          <strong>Targets now come from the CWSI FY26 quarterly reforecast.</strong> Actuals are live from the
+          <strong>Targets now come from the {targetsBasis()}.</strong> Actuals are live from the
           source data. Hover any <strong>Target</strong> to see where it came from and, where a benchmark was
           changed, the reason given. Targets still marked <strong>prov.</strong> are ours, awaiting a client figure.
           Every target stays editable — click it to change the number (it saves automatically, %-of-target and status

@@ -1,4 +1,6 @@
 // Shared loading / error / empty / not-available states.
+import { useOptionalFilters } from '../filters/FilterContext'
+import { isFutureQuarter } from '../data/constants'
 
 // Default page-level loader: a centered, branded spinner with a soft-pulsing
 // label. role=status + aria-live so screen readers announce the loading state.
@@ -75,7 +77,20 @@ export function ErrorState({ error }) {
 }
 
 // Distinct from a real 0 — "no rows for this region/quarter".
+// When the selected quarter (or year) has not started yet, every empty view says so, so an
+// empty 2027 page is never read as "nothing happened".
+function notStartedNote(filters) {
+  if (!filters || !isFutureQuarter(filters.year, filters.quarter)) return null
+  const n = filters.quarter && filters.quarter !== 'ytd' ? Number(String(filters.quarter).replace('q', '')) : 1
+  const start = new Date(Date.UTC(filters.year, (n - 1) * 3, 1))
+  const label = filters.quarter && filters.quarter !== 'ytd' ? `Q${n} ${filters.year}` : String(filters.year)
+  const when = start.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  return `${label} starts on ${when}; figures appear here as its data arrives.`
+}
+
 export function EmptyState({ message = 'No data for this region / quarter.' }) {
+  const ctx = useOptionalFilters()
+  const note = notStartedNote(ctx?.filters)
   return (
     <div className="callout">
       <div className="callout-icn">
@@ -84,7 +99,10 @@ export function EmptyState({ message = 'No data for this region / quarter.' }) {
           <line x1="8" y1="12" x2="16" y2="12" />
         </svg>
       </div>
-      <div className="callout-body">{message}</div>
+      <div className="callout-body">
+        {message}
+        {note ? <> <strong>{note}</strong></> : null}
+      </div>
     </div>
   )
 }

@@ -1,0 +1,446 @@
+{
+  "name": "outreach_report_export",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ox-0001",
+      "name": "When clicking 'Execute workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/sequences?include=owner&page%5Bsize%5D=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "ox-0002",
+      "name": "Outreach: Sequences",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -20,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// All sequences -> the CWSI ones, classified, plus a comma id list for the calls below.\n//\n// NOTE: we deliberately do NOT use filter[name]=CWSI on the /sequences call. Outreach's\n// filter[name] is an EXACT match, not a substring search \u2014 it looks for a sequence\n// literally named \"CWSI\" and returns an empty data[]. So we fetch everything and filter\n// on the name here.\n//\n// Emits ONE item, so the downstream URLs can read the id list with .first().\n\n// SELLER comes from the SEQUENCE NAME, not from the sequence owner. CWSI's naming\n// convention (\"... - UK&I Chris\", \"... - Barry-John\") parses reliably across all of them,\n// whereas `owner` is whoever BUILT the sequence \u2014 which is us, so it would put a BrainD\n// name on every row and collapse the whole seller table into one line carrying the entire\n// org's numbers. Owner is kept only as a last-resort fallback for a name that will not parse.\nconst SELLER_ALIAS = { Barry: 'Barry-John' };   // name says \"Barry\", the seller is Barry-John\n\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { return a && a[k] != null ? (Number(a[k]) || 0) : 0; }\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\nconst data = [], included = [];\nfor (const it of $input.all()) {\n  const b = it.json || {};\n  if (Array.isArray(b.data)) data.push(...b.data);\n  if (Array.isArray(b.included)) included.push(...b.included);\n}\nconst ownerFirstName = {};\nfor (const inc of included) {\n  if (inc.type === 'user') ownerFirstName[String(inc.id)] = (inc.attributes || {}).firstName || null;\n}\n\nconst sequences = [];\nlet skipped = 0;\nfor (const seq of data) {\n  if (!seq || seq.id == null) continue;\n  const a = seq.attributes || {};\n  const name = String(a.name || '');\n  if (!/cwsi/i.test(name)) continue;\n  if (SKIP.test(name)) { skipped++; continue; }\n  const c = classify(name);\n  const ownerId = seq.relationships && seq.relationships.owner\n    && seq.relationships.owner.data && String(seq.relationships.owner.data.id);\n  sequences.push({\n    id: String(seq.id),\n    name: name.trim(),\n    programme: c.programme,\n    region: c.region,\n    // name first, owner only as fallback \u2014 see the comment at the top of this node\n    seller: SELLER_ALIAS[c.seller] || c.seller || (ownerId && ownerFirstName[ownerId]) || null,\n    seller_source: c.seller ? 'sequence name' : (ownerId ? 'sequence owner (fallback)' : 'none'),\n    owner_user_id: ownerId || null,\n    enabled: !!a.enabled,\n    created_at: a.createdAt || null,\n    step_count: num(a, 'sequenceStepCount'),\n    // Outreach's own lifetime counters, kept purely as a CROSS-CHECK. Note that\n    // sequence.deliverCount here is NET of bounces, while the per-prospect deliverCount on a\n    // sequence state is GROSS \u2014 that difference is what the attempted/delivered split is for.\n    outreach_counters: {\n      schedule_count: num(a, 'scheduleCount'), deliver_count: num(a, 'deliverCount'),\n      open_count: num(a, 'openCount'), click_count: num(a, 'clickCount'),\n      reply_count: num(a, 'replyCount'), bounce_count: num(a, 'bounceCount'),\n      opt_out_count: num(a, 'optOutCount'),\n    },\n  });\n}\nif (!sequences.length) {\n  throw new Error('No CWSI sequences found in ' + data.length + ' sequences returned. '\n    + 'Check the Outreach credential and that the /sequences call has NO filter[name].');\n}\nreturn [{ json: {\n  ids: sequences.map((s) => s.id).join(','),\n  sequence_count: sequences.length,\n  test_sequences_skipped: skipped,\n  total_sequences_in_account: data.length,\n  sequences,\n}}];\n"
+      },
+      "id": "ox-0003",
+      "name": "Select CWSI Sequences",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.outreach.io/api/v2/sequenceStates?filter%5Bsequence%5D%5Bid%5D={{ $('Select CWSI Sequences').first().json.ids }}&include=prospect&fields%5Bprospect%5D=emails&page%5Bsize%5D=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "ox-0004",
+      "name": "Outreach: Sequence States",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        420,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "url": "=https://api.outreach.io/api/v2/mailings?filter%5Bsequence%5D%5Bid%5D={{ $('Select CWSI Sequences').first().json.ids }}&page%5Bsize%5D=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "ox-0005",
+      "name": "Outreach: Mailings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        640,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": false,
+      "executeOnce": true,
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "url": "=https://api.outreach.io/api/v2/sequenceSteps?filter%5Bsequence%5D%5Bid%5D={{ $('Select CWSI Sequences').first().json.ids }}&page%5Bsize%5D=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "ox-0006",
+      "name": "Outreach: Sequence Steps",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        860,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Read-only. Outreach has no meetings resource, so meetings come from\n-- Salesforce and are matched to a sequence on the contact's email.\n-- NOTE: one row per ATTENDEE, each with its own meeting_id \u2014 so the\n-- payload de-duplicates on subject + date, not on this id.\nSELECT meeting_id, activity_date, subject, contact_email\nFROM fact_meeting\nWHERE contact_email IS NOT NULL AND contact_email <> '';",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "id": "ox-0007",
+      "name": "Salesforce Meetings",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1080,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Builds the whole report payload as ONE json object, ready to hand to Claude.\n//\n// WHY AGGREGATE HERE: rolling up in the workflow keeps the output small enough to paste\n// and, more importantly, fixes the definitions ONCE, in one place \u2014 rather than hoping they\n// get applied correctly each time a document is written. The definitions travel INSIDE the\n// payload for the same reason.\n//\n// BASIS: the per-prospect counters on /sequenceStates. Reportable period is all-time.\n//\n// THE ONE THING TO UNDERSTAND ABOUT THIS DATA:\n// sequenceState.deliverCount is GROSS \u2014 it counts send attempts, bounces included. Proof\n// from the account: SoPro M365 Review / Barry-John has deliverCount 156 and bounceCount 113,\n// and Outreach's own sequence.deliverCount is 43. 156 - 113 = 43 exactly. The same identity\n// holds on Microsoft Data Security / Connor (76 - 20 = 56) and others. So:\n//   emails_attempted = deliverCount                (what Outreach tried to send)\n//   emails_delivered = deliverCount - bounceCount  (what actually landed)\n// and reach must exclude a prospect whose every email bounced, or bounces drag down every\n// engagement rate. Reporting the gross figure as \"emails sent\" overstates delivery by\n// roughly 20% on this account.\n\nconst PAGE_CAP = 50;\n\nfunction pages(nodeName) {\n  const data = [], included = [];\n  let items = [], ok = false;\n  try { items = $(nodeName).all(); } catch (e) { return { data, included, ok: false, pages: 0 }; }\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) { ok = true; data.push(...b.data); }\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included, ok, pages: items.length };\n}\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\nfunction num(a, k) { return a && a[k] != null ? (Number(a[k]) || 0) : 0; }\nfunction rate(part, whole) {\n  if (!whole) return null;\n  const r = Math.round((1000 * part) / whole) / 10;\n  return r > 100 ? 100 : r;   // >100% means the denominator is wrong \u2014 clamp rather than publish it\n}\nfunction month(iso) { return iso ? String(iso).slice(0, 7) : null; }\n// Drops keys that carry no meaning in a given cut \u2014 a step or a month has no assignments\n// or meetings of its own, and emitting 0 there would read as a real zero.\nfunction omit(o, keys) {\n  const c = Object.assign({}, o);\n  for (const k of keys) delete c[k];\n  return c;\n}\n\nconst seqInfo = $('Select CWSI Sequences').first().json;\nconst sequences = seqInfo.sequences;\nconst seqById = {};\nfor (const s of sequences) seqById[s.id] = s;\n\n// ---- steps: id -> order/type, plus their own counters for by_step ----------------\nconst stepsNode = pages('Outreach: Sequence Steps');\nconst stepById = {};\nfor (const st of stepsNode.data) {\n  if (!st || st.id == null) continue;\n  const a = st.attributes || {};\n  // CAREFUL \u2014 the asymmetry that bit us once already: sequenceSTEP.deliverCount is NET of\n  // bounces (like sequence.deliverCount), while sequenceSTATE.deliverCount is GROSS. Proved\n  // against the account: summing the step deliverCounts as NET gives Microsoft 497,\n  // Secure Outbound 297, SoPro 194 \u2014 matching the state-derived delivered figures 497 / 295 /\n  // 195. Treating them as gross gave 455 / 271 / 114, and SoPro step 1 came out with 175\n  // bounces against 71 \"attempts\", which is impossible.\n  const delivered = num(a, 'deliverCount');\n  const bounced = num(a, 'bounceCount');\n  stepById[String(st.id)] = {\n    order: a.order == null ? null : Number(a.order),\n    type: a.stepType || null,\n    sequence_id: rel(st, 'sequence'),\n    emails_attempted: delivered + bounced,\n    emails_delivered: delivered,\n    open_events: num(a, 'openCount'),\n    reply_events: num(a, 'replyCount'),\n    bounce_events: bounced,\n  };\n}\n\n// ---- assignments (sequence states) + their per-prospect counters -----------------\n// Caveat for the document: Outreach DELETES the state when a prospect is removed from a\n// sequence, so this is \"assigned and still on it\", not \"ever assigned\".\nconst statesNode = pages('Outreach: Sequence States');\nconst prospectEmail = {};\nfor (const inc of statesNode.included) {\n  if (inc.type !== 'prospect' || inc.id == null) continue;\n  const a = inc.attributes || {};\n  let email = null;\n  if (Array.isArray(a.emails) && a.emails.length) email = String(a.emails[0] || '') || null;\n  prospectEmail[String(inc.id)] = email ? email.trim().toLowerCase() : null;\n}\nconst assignments = [];\nfor (const ss of statesNode.data) {\n  if (!ss || ss.id == null) continue;\n  const a = ss.attributes || {};\n  assignments.push({\n    sequence_id: rel(ss, 'sequence'),\n    prospect_id: rel(ss, 'prospect'),\n    state: a.state || null,\n    created_at: a.createdAt || null,\n    deliver_count: num(a, 'deliverCount'),      // GROSS \u2014 bounces included\n    open_count: num(a, 'openCount'),\n    click_count: num(a, 'clickCount'),\n    reply_count: num(a, 'replyCount'),\n    bounce_count: num(a, 'bounceCount'),\n  });\n}\nconst inScope = assignments.filter((a) => seqById[a.sequence_id]);\n// Prospects whose deliver_count - bounce_count reads <= 0 but who opened, clicked or replied.\n// They ARE counted as reached (engagement proves delivery); this counts how often the\n// subtraction alone would have got it wrong, which is the measure of how unreliable those\n// aggregate counters are.\nconst reachedViaEngagementOnly = inScope.filter((a) => a.deliver_count > 0\n  && a.deliver_count <= a.bounce_count\n  && (a.open_count > 0 || a.reply_count > 0 || a.click_count > 0)).length;\n\n// ---- mailings: disabled by design, kept for a future date-windowed report --------\nconst mailingsNode = pages('Outreach: Mailings');\nconst mailings = [];\nfor (const m of mailingsNode.data) {\n  if (!m || m.id == null) continue;\n  const a = m.attributes || {};\n  if (!a.deliveredAt) continue;\n  const sid = rel(m, 'sequence');\n  if (!seqById[sid]) continue;\n  const step = stepById[rel(m, 'sequenceStep')] || { order: null, type: null };\n  mailings.push({\n    sequence_id: sid, prospect_id: rel(m, 'prospect'), delivered_at: a.deliveredAt,\n    opened: !!a.openedAt, clicked: !!a.clickedAt, replied: !!a.repliedAt,\n    bounced: !!a.bouncedAt, open_count: num(a, 'openCount'),\n    step_order: step.order, step_type: step.type,\n  });\n}\nconst basis = (mailingsNode.ok && mailings.length) ? 'mailings' : 'sequence_states';\n\n// ---- meetings: Salesforce, matched on the prospect's email -----------------------\n// Outreach's v2 API has no meetings resource, so meetings come from Salesforce and are\n// credited to a sequence when the meeting contact is a prospect on it \u2014 the same method the\n// dashboard already uses, so the two agree.\n//\n// Salesforce writes ONE EVENT ROW PER ATTENDEE, each with its own Id, so meeting_id does NOT\n// identify a meeting: the three \"CWSI / Medisec - DLP Discussion\" rows on 16 Feb are one\n// meeting. Meetings are therefore keyed on normalised subject + date. Leading \"Following:\",\n// \"RE:\" and \"FW:\" are stripped because Outlook adds them to the same booking \u2014 verified in\n// the data: \"CWSI/Medisec : Recommandations presentation\" and \"Following: CWSI/Medisec :\n// Recommandations presentation\" both sit on 2026-06-23 and are one meeting. Because the key\n// includes the DATE, stripping a prefix cannot merge meetings genuinely held on different days.\nfunction meetingKey(r) {\n  const subject = String(r.subject || '')\n    .replace(/^\\s*(following|re|fw|fwd|accepted|updated|invitation)\\s*:\\s*/i, '')\n    .replace(/\\s+/g, ' ')\n    .trim()\n    .toLowerCase();\n  const date = r.activity_date ? String(r.activity_date).slice(0, 10) : '';\n  return subject + '|' + date;\n}\nlet meetingRows = [], meetingsAvailable = true;\ntry {\n  meetingRows = $('Salesforce Meetings').all().map((i) => i.json)\n    .filter((r) => r && r.contact_email);\n} catch (e) { meetingsAvailable = false; }\nif (!meetingRows.length) meetingsAvailable = false;\n\n// A meeting is credited to a sequence only where that prospect was ACTUALLY EMAILED and the\n// email did not bounce. Matching on mere assignment credited sequences that had never sent\n// anything: Robin's sequences had 51 prospects loaded but only 7 emails delivered to 4 people,\n// yet picked up 23 meetings \u2014 existing project meetings (Purview kick-offs, PoC check-ins,\n// catch-ups) that outbound cannot have generated. The looser assignment-only figure is still\n// reported alongside so nothing is hidden.\nconst emailToSequences = {};          // reached  -> defensible\nconst emailToSequencesLoose = {};     // assigned -> upper bound only\nfor (const a of inScope) {\n  const em = prospectEmail[a.prospect_id];\n  if (!em || !a.sequence_id) continue;\n  (emailToSequencesLoose[em] = emailToSequencesLoose[em] || new Set()).add(a.sequence_id);\n  if (a.deliver_count > a.bounce_count) {\n    (emailToSequences[em] = emailToSequences[em] || new Set()).add(a.sequence_id);\n  }\n}\nconst looseMeetings = new Set();\nfor (const r of meetingRows) {\n  const em = String(r.contact_email).trim().toLowerCase();\n  if (emailToSequencesLoose[em]) looseMeetings.add(meetingKey(r));\n}\nconst meetingsBySeq = {}, matchedMeetings = new Set(), detailByKeySeq = {};\nfor (const r of meetingRows) {\n  const em = String(r.contact_email).trim().toLowerCase();\n  const seqs = emailToSequences[em];\n  if (!seqs) continue;\n  const key = meetingKey(r);\n  matchedMeetings.add(key);\n  for (const sid of seqs) {\n    meetingsBySeq[sid] = (meetingsBySeq[sid] || new Set()).add(key);\n    const dk = key + '||' + sid;\n    if (!detailByKeySeq[dk]) {\n      detailByKeySeq[dk] = {\n        date: r.activity_date ? String(r.activity_date).slice(0, 10) : null,\n        subject: r.subject || null,\n        salesforce_row_ids: [],           // raw Ids kept so the collapse is auditable\n        sequence_id: sid,\n        sequence_name: seqById[sid] ? seqById[sid].name : null,\n        programme: seqById[sid] ? seqById[sid].programme : null,\n        region: seqById[sid] ? seqById[sid].region : null,\n        seller: seqById[sid] ? seqById[sid].seller : null,\n      };\n    }\n    detailByKeySeq[dk].salesforce_row_ids.push(String(r.meeting_id));\n  }\n}\n\n// ---- roll up --------------------------------------------------------------------\n// Distinct-people metrics need sets, not counters, or one prospect who received four\n// emails would be counted four times.\nfunction blank() {\n  return { assignments: 0, emails_attempted: 0, emails_delivered: 0,\n           open_events: 0, bounce_events: 0,\n           _assigned: new Set(), _attempted: new Set(), _reached: new Set(),\n           _opened: new Set(), _replied: new Set(), _clicked: new Set(),\n           _bounced: new Set(), _seqSending: new Set(), _meetings: new Set() };\n}\n// One prospect's whole run through one sequence.\nfunction addState(b, a) {\n  if (!a.deliver_count) return;\n  b.emails_attempted += a.deliver_count;\n  b.emails_delivered += Math.max(0, a.deliver_count - a.bounce_count);\n  b.bounce_events += a.bounce_count;\n  b.open_events += a.open_count;\n  // Engagement is counted ONLY for prospects counted as reached, so the numerator of every\n  // rate is a subset of its denominator \u2014 that is what stopped open rates reading above 100%\n  // (Modern SecOps / Sean showed 2 opens against 1 reached = 200%).\n  //\n  // A prospect who opened, clicked or replied demonstrably received an email, so they count as\n  // reached even when the subtraction says otherwise. deliver_count - bounce_count alone is\n  // unreliable: these are aggregates across all steps and bounce events are not strictly\n  // one-per-failed-email, so the subtraction can read <= 0 for someone who genuinely got mail.\n  const wasReached = a.deliver_count > a.bounce_count || a.open_count > 0\n    || a.click_count > 0 || a.reply_count > 0;\n  if (a.prospect_id) {\n    b._attempted.add(a.prospect_id);\n    if (wasReached) {\n      b._reached.add(a.prospect_id);\n      if (a.open_count > 0) b._opened.add(a.prospect_id);\n      if (a.reply_count > 0) b._replied.add(a.prospect_id);\n      if (a.click_count > 0) b._clicked.add(a.prospect_id);\n    }\n    if (a.bounce_count > 0) b._bounced.add(a.prospect_id);\n  }\n  b._seqSending.add(a.sequence_id);\n}\n// One email \u2014 only used if the mailings node is ever re-enabled.\nfunction addMail(b, m) {\n  b.emails_attempted++;\n  if (m.bounced) b.bounce_events++; else b.emails_delivered++;\n  b.open_events += m.open_count;\n  if (m.prospect_id) {\n    b._attempted.add(m.prospect_id);\n    // Same rule as addState: engagement proves the email arrived, whatever the bounce flag says.\n    const wasReached = !m.bounced || m.opened || m.clicked || m.replied;\n    if (wasReached) {\n      b._reached.add(m.prospect_id);\n      if (m.opened) b._opened.add(m.prospect_id);\n      if (m.replied) b._replied.add(m.prospect_id);\n      if (m.clicked) b._clicked.add(m.prospect_id);\n    }\n    if (m.bounced) b._bounced.add(m.prospect_id);\n  }\n  b._seqSending.add(m.sequence_id);\n}\n// opts.prospects adds prospects_assigned (distinct PEOPLE). Deliberately NOT emitted on\n// per-sequence / per-step / per-month rows: within one sequence there is one state per\n// prospect, so there it would only duplicate assignments.\nfunction finish(b, extra, opts) {\n  opts = opts || {};\n  const attempted = b._attempted.size, reached = b._reached.size;\n  const out = { assignments: b.assignments };\n  if (opts.prospects) out.prospects_assigned = b._assigned.size;\n  return Object.assign(out, {\n    emails_attempted: b.emails_attempted,\n    emails_delivered: b.emails_delivered,\n    prospects_attempted: attempted,\n    prospects_reached: reached,\n    opens: b._opened.size,\n    open_events: b.open_events,\n    clicks: b._clicked.size,\n    replies: b._replied.size,\n    bounced_prospects: b._bounced.size,\n    bounce_events: b.bounce_events,\n    bounce_rate_pct: rate(b.bounce_events, b.emails_attempted),\n    open_rate_pct: rate(b._opened.size, reached),\n    reply_rate_pct: rate(b._replied.size, reached),\n    meetings: b._meetings.size,\n  }, extra || {});\n}\n\nconst bySeller = {}, byProgramme = {}, byRegion = {}, bySequence = {}, byStep = {}, byMonth = {};\nfor (const s of sequences) {\n  for (const [map, key] of [[bySeller, s.seller || 'Unassigned'],\n                            [byProgramme, s.programme], [byRegion, s.region]]) {\n    if (!map[key]) map[key] = blank();\n  }\n  bySequence[s.id] = blank();\n  byProgramme[s.programme].sequences = (byProgramme[s.programme].sequences || 0) + 1;\n  byRegion[s.region].sequences = (byRegion[s.region].sequences || 0) + 1;\n  bySeller[s.seller || 'Unassigned'].region = s.region;\n}\n\nconst total = blank();\n// Registrations vs people. CWSI loads the same prospect list onto several sequences \u2014 the\n// SoPro lists pair almost exactly (1,048/979, 600/599, 563/509) \u2014 so the row count is\n// REGISTRATIONS, not audience size. Both are emitted; per-sequence rows keep registrations,\n// which is the correct unit there.\nfor (const a of inScope) {\n  const s = seqById[a.sequence_id];\n  bySeller[s.seller || 'Unassigned'].assignments++;\n  byProgramme[s.programme].assignments++;\n  byRegion[s.region].assignments++;\n  bySequence[s.id].assignments++;\n  total.assignments++;\n  if (a.prospect_id) {\n    bySeller[s.seller || 'Unassigned']._assigned.add(a.prospect_id);\n    byProgramme[s.programme]._assigned.add(a.prospect_id);\n    byRegion[s.region]._assigned.add(a.prospect_id);\n    total._assigned.add(a.prospect_id);\n  }\n}\n\nif (basis === 'mailings') {\n  for (const m of mailings) {\n    const s = seqById[m.sequence_id];\n    addMail(bySeller[s.seller || 'Unassigned'], m);\n    addMail(byProgramme[s.programme], m);\n    addMail(byRegion[s.region], m);\n    addMail(bySequence[s.id], m);\n    addMail(total, m);\n    const key = s.programme + '|' + (m.step_order == null ? '?' : m.step_order);\n    if (!byStep[key]) {\n      byStep[key] = blank();\n      byStep[key].programme = s.programme;\n      byStep[key].step_order = m.step_order;\n      byStep[key].step_type = m.step_type;\n    }\n    addMail(byStep[key], m);\n    const mo = month(m.delivered_at);\n    if (mo) {\n      if (!byMonth[mo]) { byMonth[mo] = blank(); byMonth[mo].month = mo; }\n      addMail(byMonth[mo], m);\n    }\n  }\n} else {\n  for (const a of inScope) {\n    const s = seqById[a.sequence_id];\n    addState(bySeller[s.seller || 'Unassigned'], a);\n    addState(byProgramme[s.programme], a);\n    addState(byRegion[s.region], a);\n    addState(bySequence[s.id], a);\n    addState(total, a);\n  }\n}\n\nfor (const sid in meetingsBySeq) {\n  const s = seqById[sid];\n  if (!s) continue;\n  for (const key of meetingsBySeq[sid]) {\n    bySequence[sid]._meetings.add(key);\n    bySeller[s.seller || 'Unassigned']._meetings.add(key);\n    byProgramme[s.programme]._meetings.add(key);\n    byRegion[s.region]._meetings.add(key);\n  }\n}\nfor (const key of matchedMeetings) total._meetings.add(key);\n\n// by_step on the sequence-state basis: the step objects carry their own counters, which are\n// EVENT counts. The `counts` field on every row says so rather than implying people.\nlet byStepOut;\nif (basis === 'mailings') {\n  byStepOut = Object.keys(byStep).map((k) => Object.assign(\n      { programme: byStep[k].programme, step_order: byStep[k].step_order,\n        step_type: byStep[k].step_type, counts: 'people' },\n      omit(finish(byStep[k]), ['assignments', 'meetings'])));\n} else {\n  const agg = {};\n  for (const id in stepById) {\n    const st = stepById[id];\n    const s = seqById[st.sequence_id];\n    if (!s) continue;\n    const k = s.programme + '|' + (st.order == null ? '?' : st.order);\n    if (!agg[k]) {\n      agg[k] = { programme: s.programme, step_order: st.order, step_type: st.type,\n                 counts: 'events', emails_attempted: 0, emails_delivered: 0,\n                 open_events: 0, reply_events: 0, bounce_events: 0 };\n    }\n    agg[k].emails_attempted += st.emails_attempted;\n    agg[k].emails_delivered += st.emails_delivered;\n    agg[k].open_events += st.open_events;\n    agg[k].reply_events += st.reply_events;\n    agg[k].bounce_events += st.bounce_events;\n  }\n  byStepOut = Object.values(agg);\n}\nbyStepOut.sort((a, b) => String(a.programme).localeCompare(String(b.programme))\n                         || (a.step_order || 0) - (b.step_order || 0));\n\nconst sends = mailings.map((m) => m.delivered_at).filter(Boolean).sort();\nconst seqPages = (function () { try { return $('Outreach: Sequences').all().length; }\n                                catch (e) { return 0; } })();\nconst truncated = [seqPages, statesNode.pages, stepsNode.pages].some((p) => p >= PAGE_CAP);\n\n// ---- output ---------------------------------------------------------------------\nreturn [{ json: {\n  report: 'CWSI Outreach programme performance',\n  period: 'All activity to date (all time)',\n  generated_at: new Date().toISOString().slice(0, 10),\n  programmes: ['Secure Outbound', 'Microsoft', 'SoPro'],\n  sequence_count: sequences.length,\n  first_email_sent: sends.length ? sends[0].slice(0, 10) : null,\n  last_email_sent: sends.length ? sends[sends.length - 1].slice(0, 10) : null,\n\n  // Read these before writing any headline. They are the difference between a report that\n  // survives a client question and one that does not.\n  caveats: [\n    'Open rate is not a reliable engagement measure. Microsoft and Apple mail privacy '\n      + 'features and corporate security scanners fetch tracking pixels automatically, which '\n      + 'registers an \"open\" no human performed \u2014 that is why open rates here sit near 80% '\n      + 'against a 20-40% industry norm. Report opens as a delivery/deliverability signal and '\n      + 'lead on REPLIES, which cannot be faked by a scanner.',\n    'Bounce rate is the standout finding, not a footnote: roughly one in five emails never '\n      + 'landed, and on the SoPro lists it is far worse. Check bounce_rate_pct per sequence '\n      + 'before presenting any SoPro result as performance \u2014 a list that bounces at 70% has a '\n      + 'data-quality problem, not an engagement problem.',\n    'Meetings are contact-level matches, not proof of cause. A match means the person who '\n      + 'took the meeting had also been emailed by that sequence; it does not establish the '\n      + 'sequence produced the meeting. Several matched subjects are plainly existing-project '\n      + 'meetings (kick-offs, PoC check-ins, catch-ups). Treat the figure as influenced, not '\n      + 'generated, and have Robin or Paul confirm before it is presented as outbound-sourced.',\n    'BeLux and NL have prospects loaded but have sent nothing, so their zeros mean \"not '\n      + 'started\", not \"did not work\". Never fold them into a blended rate.',\n  ],\n\n  definitions: {\n    assignments: 'REGISTRATIONS: one row per prospect per sequence. The same prospect loaded '\n      + 'onto three sequences counts three times. This is the right unit for a per-sequence '\n      + 'or per-programme figure, and the WRONG unit for any sentence about audience size.',\n    prospects_assigned: 'Distinct PEOPLE registered, de-duplicated across sequences. Given at '\n      + 'total, seller, programme and region level. CWSI loads the same list onto several '\n      + 'sequences, so this is materially lower than assignments \u2014 use it whenever the claim '\n      + 'is about how many people were targeted.',\n    emails_attempted: 'Emails Outreach attempted to send, INCLUDING those that bounced. Gross '\n      + 'figure; do not describe it as \"sent\".',\n    emails_delivered: 'Emails that actually landed = attempted minus bounces. This is the '\n      + 'figure to report as \"emails sent\".',\n    prospects_attempted: 'Distinct people Outreach tried to email.',\n    prospects_reached: 'Distinct people who received at least one email that did NOT bounce. '\n      + 'This is real reach, and every engagement rate below divides by it.',\n    opens: 'Distinct PEOPLE who opened. One prospect opening the same email six times counts '\n      + 'once. (The June 2026 report used raw open events here, which inflated it.)',\n    open_events: 'Raw open pixel fires. Secondary figure only \u2014 never the headline.',\n    replies: 'Distinct PEOPLE who replied.',\n    bounced_prospects: 'Distinct people who had at least one email bounce.',\n    bounce_events: 'Individual bounced emails.',\n    bounce_rate_pct: 'bounce_events / emails_attempted.',\n    rates: 'open_rate_pct and reply_rate_pct = distinct people / prospects_reached. Divided by '\n      + 'reach \u2014 never by attempts, never by assignments \u2014 otherwise bounced-only prospects '\n      + 'and the regions that have not started sending drag every blended figure down. null '\n      + 'means nothing was delivered, so no rate exists.',\n    meetings: 'From Salesforce, not Outreach \u2014 Outreach v2 has no meetings resource. Credited '\n      + 'to a sequence when the meeting contact is a prospect on it. Salesforce writes one '\n      + 'Event row per attendee, so meetings are de-duplicated on subject + date rather than '\n      + 'on record id. Only meetings carrying a contact email can be matched, so this reads '\n      + 'low rather than high. A contact can sit on several sequences, so per-sequence and '\n      + 'per-seller counts can sum ABOVE the total; the total counts each meeting once.',\n    unit_warning: 'assignments and emails_* are different units and must never be compared. A '\n      + 'four-step sequence sends up to four emails per prospect, so emails can exceed '\n      + 'registrations \u2014 that is arithmetic, not a data error.',\n  },\n\n  totals: finish(total, { sequences: sequences.length,\n                          sequences_sending: total._seqSending.size },\n                 { prospects: true }),\n\n  by_seller: Object.keys(bySeller).map((k) => Object.assign(\n      { seller: k, region: bySeller[k].region },\n      finish(bySeller[k], null, { prospects: true })))\n    .sort((a, b) => b.emails_delivered - a.emails_delivered || b.assignments - a.assignments),\n\n  by_programme: Object.keys(byProgramme).map((k) => Object.assign(\n      { programme: k, sequences: byProgramme[k].sequences || 0,\n        sequences_sending: byProgramme[k]._seqSending.size },\n      finish(byProgramme[k], null, { prospects: true })))\n    .sort((a, b) => b.emails_delivered - a.emails_delivered),\n\n  by_region: Object.keys(byRegion).map((k) => Object.assign(\n      { region: k, sequences: byRegion[k].sequences || 0,\n        sequences_sending: byRegion[k]._seqSending.size },\n      finish(byRegion[k], null, { prospects: true })))\n    .sort((a, b) => b.emails_delivered - a.emails_delivered),\n\n  // by_step is NOT emitted. Its figures come from Outreach's own step counters, which are a\n  // different lineage from the sequence-state counters everything else here is built on, so the\n  // two do not reconcile cleanly enough to publish side by side. byStepOut is still computed\n  // above \u2014 re-add `by_step: byStepOut,` here to bring it back.\n\n  // Per-email dates exist only on the mailings basis, so all-time is the reportable period.\n  by_month: basis === 'mailings'\n    ? Object.keys(byMonth).sort().map((k) => Object.assign(\n        { month: k }, omit(finish(byMonth[k]), ['assignments', 'meetings'])))\n    : null,\n\n  by_sequence: sequences.map((s) => Object.assign({\n      sequence_name: s.name, programme: s.programme, region: s.region, seller: s.seller,\n      enabled: s.enabled, step_count: s.step_count,\n    }, finish(bySequence[s.id]), {\n      outreach_lifetime_delivered: s.outreach_counters.deliver_count,\n    }))\n    .sort((a, b) => String(a.programme).localeCompare(String(b.programme))\n                    || String(a.sequence_name).localeCompare(String(b.sequence_name))),\n\n  meetings_detail: Object.values(detailByKeySeq)\n    .sort((a, b) => String(a.date).localeCompare(String(b.date))),\n\n  data_quality: {\n    basis: basis,\n    basis_note: basis === 'mailings'\n      ? 'Derived from individual mailings (one row per email): date-sliceable, and unaffected '\n        + 'by prospects being removed from sequences.'\n      : 'Derived from the per-prospect counters on Outreach sequence states. These are '\n        + 'lifetime counters, so the reportable period is ALL-TIME and the report should not '\n        + 'be presented as covering a window. Step figures are event counts rather than '\n        + 'distinct people (each by_step row states which). Prospects since removed from a '\n        + 'sequence are not represented, because Outreach deletes the record, so email counts '\n        + 'read marginally low. Within those bounds every figure here is exact and every '\n        + 'definition above holds: opens and replies are distinct people, and rates divide by '\n        + 'prospects_reached.',\n    reportable_period: 'all time',\n    date_window_available: basis === 'mailings',\n    by_step_counts: basis === 'mailings' ? 'people' : 'events',\n\n    meetings_source: meetingsAvailable\n      ? 'Salesforce, matched on contact email; de-duplicated on subject + date'\n      : 'UNAVAILABLE \u2014 the Salesforce Meetings step returned no data, so every meetings '\n        + 'figure in this payload is 0. Report meetings as \"not available\" rather than 0.',\n    meeting_dedup_key: 'normalised subject + date (leading Following:/RE:/FW: stripped)',\n    salesforce_meeting_rows: meetingRows.length,\n    salesforce_meetings_matched: matchedMeetings.size,\n    meetings_basis: 'contact was actually emailed by the sequence (delivered, not bounced)',\n    meetings_if_assignment_only: looseMeetings.size,\n    meetings_basis_note: 'meetings counts only sequences that actually emailed the contact. '\n      + 'meetings_if_assignment_only is the looser figure that credits mere assignment \u2014 it is '\n      + 'an upper bound, not a result, because a sequence that never sent an email cannot have '\n      + 'generated a meeting.',\n    prospects_reached_via_engagement_only: reachedViaEngagementOnly,\n    prospects_reached_via_engagement_note: 'Prospects counted as reached because they opened, '\n      + 'clicked or replied even though deliver_count - bounce_count read <= 0. Nothing is '\n      + 'excluded \u2014 this is a measure of how often the subtraction alone would have been wrong, '\n      + 'because the counters are step aggregates and bounce events are not strictly '\n      + 'one-per-failed-email.',\n\n    assignments_counted: inScope.length,\n    prospects_assigned_distinct: total._assigned.size,\n    prospects_with_email: Object.values(prospectEmail).filter(Boolean).length,\n    mailings_counted: mailings.length,\n    test_sequences_skipped: seqInfo.test_sequences_skipped,\n    total_sequences_in_account: seqInfo.total_sequences_in_account,\n\n    // Outreach's sequence.deliverCount is already NET of bounces, so it should sit close to\n    // our emails_delivered. A small shortfall on our side is prospects since removed from a\n    // sequence \u2014 their states are gone, so their emails are no longer counted.\n    cross_check_outreach_delivered:\n      sequences.reduce((n, s) => n + s.outreach_counters.deliver_count, 0),\n    cross_check_note: 'emails_delivered (ours) vs cross_check_outreach_delivered (Outreach\\'s '\n      + 'own net-of-bounces lifetime counter). These should be close. Ours reading slightly '\n      + 'LOWER is expected and is explained by removed prospects; ours reading much HIGHER '\n      + 'would mean the bounce subtraction is wrong and must be investigated before '\n      + 'publishing.',\n\n    pagination: {\n      cap: PAGE_CAP,\n      sequence_pages: seqPages,\n      sequence_state_pages: statesNode.pages,\n      sequence_step_pages: stepsNode.pages,\n      truncated: truncated,\n      note: truncated\n        ? 'A page count hit the cap \u2014 the pull was TRUNCATED and these figures are incomplete. '\n          + 'Do not publish. Raise maxRequests on the affected HTTP node and re-run.'\n        : 'No page count reached the cap, so every page was fetched.',\n    },\n  },\n}}];\n"
+      },
+      "id": "ox-0008",
+      "name": "Build Report Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## outreach_report_export\n\n**Read-only. Writes nothing.** Returns the whole all-time Outreach report as a single JSON object on the last node \u2014 copy it out of the output panel and hand it to Claude to write the document.\n\nCovers the three programmes: **Secure Outbound \u00b7 Microsoft \u00b7 SoPro**.\n\n**Basis:** the per-prospect counters on Outreach sequence states. These are lifetime counters, so **all-time is the reportable period** \u2014 by design.\n\n### Why it aggregates in here\nRolling up in the workflow keeps the output small enough to paste and fixes the definitions **once**, in one place. The `definitions` block ships inside the payload so the document cannot silently use different ones.\n\n### The four units that get misread\n- **`emails_attempted` vs `emails_delivered`** \u2014 the per-prospect `deliverCount` is GROSS and includes bounces (~20% overstatement on this account). `emails_delivered` is the one to publish.\n- **`assignments` vs `prospects_assigned`** \u2014 the same list is loaded onto several sequences, so registrations far exceed people. Never call registrations an audience size.\n- **`opens`/`replies` count PEOPLE**, with raw events kept separate.\n- **rates divide by `prospects_reached`** \u2014 real reach, excluding prospects whose every email bounced.",
+        "height": 700,
+        "width": 560
+      },
+      "id": "ox-0009",
+      "name": "Note 0009",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Seller comes from the sequence NAME\n\nNot from `owner`. `include=owner` returns whoever **built** the sequence \u2014 which is us, so it would stamp a BrainD name on all 117 rows and collapse the seller table into a single line carrying the whole org's numbers.\n\nCWSI's naming convention parses cleanly (`... - UK&I Chris`, `... - Barry-John`), so the **name wins** and `owner` is a last-resort fallback only. `seller_source` on each sequence records which was used, and `SELLER_ALIAS` maps the sequences named \"Barry\" onto Barry-John.",
+        "height": 340,
+        "width": 440
+      },
+      "id": "ox-0013",
+      "name": "Note 0013",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        200,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Two API traps\n\n**1. Do not add `filter[name]=CWSI` to /sequences.** Outreach's `filter[name]` is an EXACT match, not a substring search \u2014 it looks for a sequence literally *named* \"CWSI\" and returns an empty `data[]`. All sequences are fetched and the name filtering happens in `Select CWSI Sequences`.\n\n**2. `filter[sequence][id]` is the only way to scope the other calls.** Outreach deprecated filtering on relationship *attributes*, so `filter[sequence][name]` does not work \u2014 the ids must be collected first, which is why /sequences runs before everything else. At 117 sequences the URL is ~470 characters, which is fine; batch the ids if CWSI ever approaches ~1,000 sequences.\n\n`Execute once` is set on the later HTTP nodes because a paginated node emits one item per page, and each would otherwise trigger another full run.\n\n**Pagination is guarded:** `data_quality.pagination.truncated` goes true if any page count reaches the cap. A silent stop at the cap would otherwise produce a plausible-looking short report with no sign that data was dropped.",
+        "height": 500,
+        "width": 540
+      },
+      "id": "ox-0010",
+      "name": "Note 0010",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        420,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### /mailings is DISABLED\n\nIt needs the `mailings` scope, which this credential does not carry \u2014 and the report does not need it. A disabled node passes input straight through, so the chain holds and the execution log stays clean.\n\nSequence-state counters give every figure in the report, including opens and replies as distinct people. Enabling this node would add exactly two things: **date-windowed reporting** (`by_month`, currently `null`) and **step figures as people rather than events**. `Build Report Payload` switches basis automatically if it ever returns data.",
+        "height": 380,
+        "width": 520
+      },
+      "id": "ox-0012",
+      "name": "Note 0012",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        640,
+        1000
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Meetings\n\nOutreach's v2 API has no meetings resource. Meetings come from the Salesforce data in Supabase, credited to a sequence when the meeting contact is a prospect on it \u2014 the same method the dashboard uses, so the two agree.\n\n**Salesforce writes one Event row per attendee**, each with its own id, so record ids do NOT identify meetings: three rows for \"CWSI / Medisec - DLP Discussion\" on 16 Feb are one meeting. De-duplication is on **subject + date**, with leading `Following:` / `RE:` / `FW:` stripped \u2014 verified against the data, where \"Recommandations presentation\" and \"Following: Recommandations presentation\" both sit on 23 Jun. Because the key includes the date, stripping a prefix cannot merge meetings genuinely held on different days. Raw ids are kept in `meetings_detail.salesforce_row_ids` so the collapse is auditable.\n\nFails soft: if the Postgres credential is absent the payload still returns, with meetings flagged unavailable so they are reported as \"not available\", not 0.",
+        "height": 500,
+        "width": 520
+      },
+      "id": "ox-0011",
+      "name": "Note 0011",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "When clicking 'Execute workflow'": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Sequences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Sequences": {
+      "main": [
+        [
+          {
+            "node": "Select CWSI Sequences",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select CWSI Sequences": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Sequence States",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Sequence States": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Mailings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Mailings": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Sequence Steps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Sequence Steps": {
+      "main": [
+        [
+          {
+            "node": "Salesforce Meetings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salesforce Meetings": {
+      "main": [
+        [
+          {
+            "node": "Build Report Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "a95cb778eae0663b4dfe0798e4303eb96d7283a0fa7c7bd7d64566afea813e43"
+  }
+}

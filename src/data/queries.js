@@ -1,6 +1,6 @@
 import { supabase } from '../lib/supabaseClient'
-import { themeForCampaign, THEME_ORDER, themeMeta } from './themes'
-import { CURATED_CAMPAIGNS, CURATED_KEY_SET, EMAIL_FAMILIES, EMAIL_FAMILY_FACT_KEYS, emailFamilyOf, emailFamiliesFor } from './pinnedCampaigns'
+import { themeForCampaign, THEME_ORDER, themeMeta, campaignYear, CURATION_YEAR } from './themes'
+import { CURATED_CAMPAIGNS, CURATED_KEY_SET, EMAIL_FAMILIES, EMAIL_FAMILY_FACT_KEYS, EMAIL_LIST_YEAR, emailFamilyOf, emailFamiliesFor } from './pinnedCampaigns'
 import { isSalesGenerated } from './attribution'
 import { METRIC_SOURCES } from './metricSources'
 import {
@@ -24,6 +24,9 @@ import {
 // Only columns the view actually exposes. NOTE: `clicks` is intentionally
 // absent — it lives on base fact_channel_daily, not on v_fact_enriched, so we
 // never request it (see MAPPING.md).
+// linkedin_campaign_2026 is a static load of the 2026 LinkedIn Ads exports — no other year.
+const LINKEDIN_TABLE_YEAR = 2026
+
 const FACT_COLS =
   'fact_id,campaign_key,campaign_name,region_code,region_name,channel_name,campaign_type,pillar_name,activity_date,campaign_start_date,year,quarter,source,spend,impressions,leads,mql_count,sql_count,opp_count,created_opp_count,created_opp_value,pipeline_value,closed_won_value,closed_won_count,margin_value,pipeline_margin_value,pipeline_margin_known_count,pipeline_margin_pending_count'
 
@@ -32,11 +35,10 @@ const FACT_COLS =
 // Today (YYYY-MM-DD, browser runtime).
 const todayIso = () => new Date().toISOString().slice(0, 10)
 
-// Upper bound for every "to date" read. The reporting window runs Q1–Q4 2026,
-// so we cap at the EARLIER of today and REPORTING_END_ISO (Q4 2026 close).
-// While Q4 is in progress that means "today" — so YTD stops at today and
-// future-dated rows never leak in.
-// If REPORTING_END_ISO is set null later, this falls back to plain "today".
+// Upper bound for every "to date" read: the EARLIER of today and the selected year's
+// last day (REPORTING_END_ISO). For the year in progress that means "today", so YTD
+// stops at today and future-dated rows never leak in; for a finished year it is
+// 31 Dec, so the next year's rows never leak back into it.
 const toDateCapIso = () => {
   const today = todayIso()
   return REPORTING_END_ISO && REPORTING_END_ISO < today ? REPORTING_END_ISO : today
@@ -56,8 +58,8 @@ export function quarterWindow(quarter) {
 
 
 // QUARTER SCOPE:
-//   q1..q4 → that quarter of REPORTING_YEAR (2026).
-//   ytd    → HISTORY_START_YEAR (2026) → now; all earlier years excluded.
+//   q1..q4 → that quarter of the selected year (REPORTING_YEAR).
+//   ytd    → the selected year from 1 Jan to date; every other year excluded.
 // FUTURE-DATE CAP: every figure is "to date" — rows dated after today are excluded.
 // A quarter that hasn't started yet therefore returns nothing, and YTD stops
 // at today. This removes phantom funnel rows from SF closed-LOST opps that carry a
@@ -113,7 +115,7 @@ function applyFilters(q, f = {}) {
   if (f.quarter && f.quarter !== 'ytd') {
     q = q.eq('year', REPORTING_YEAR).eq('quarter', Number(String(f.quarter).replace('q', '')))
   } else {
-    q = q.gte('year', HISTORY_START_YEAR) // ytd: 2026 onward
+    q = q.eq('year', REPORTING_YEAR) // ytd: the selected year only
   }
   q = q.lte('activity_date', capIso(f)) // to-date cap (see above), narrowed by f.maxDate for like-for-like comparisons
   if (f.region && f.region !== 'all') q = q.eq('region_code', f.region)
@@ -535,7 +537,7 @@ export async function getRetention(filters = {}) {
       // into the 2026 figure. Bound to the single reporting year (client: 2026-only).
       q = q.eq('year', REPORTING_YEAR)
     }
-    q = q.lte('activity_date', toDateCapIso()) // to-date cap (Q2 2026 close) — drop future/Q3+ renewals
+    q = q.lte('activity_date', toDateCapIso()) // to-date cap: min(today, end of the selected year)
     if (filters.region && filters.region !== 'all') q = q.eq('region_code', filters.region)
     return q
   }, ['fact_id'])
@@ -570,9 +572,9 @@ export async function getMeetings(filters = {}) {
     if (filters.quarter && filters.quarter !== 'ytd') {
       q = q.eq('year', REPORTING_YEAR).eq('quarter', Number(String(filters.quarter).replace('q', '')))
     } else {
-      q = q.gte('year', HISTORY_START_YEAR) // ytd: 2026 onward (matches applyFilters)
+      q = q.eq('year', REPORTING_YEAR) // ytd: the selected year only (matches applyFilters)
     }
-    q = q.lte('activity_date', toDateCapIso()) // to-date cap (Q2 2026 close) — no Q3+ meetings
+    q = q.lte('activity_date', toDateCapIso()) // to-date cap: min(today, end of the selected year)
     if (filters.region && filters.region !== 'all') q = q.eq('region_code', filters.region)
     return q
   }, ['fact_id'])
@@ -627,7 +629,7 @@ export async function getKpiTracker(filters) {
   }
 }
 
-// Prior in-scope quarter for QoQ trend. Reporting is 2026-only (HISTORY_START_YEAR),
+// Prior in-scope quarter for QoQ trend. Reporting covers one year at a time,
 // so Q1 has no in-scope predecessor and YTD is not a single quarter → both return
 // null (QoQ is simply omitted there, never faked against an out-of-scope quarter).
 function priorQuarter(quarter) {
@@ -713,11 +715,44 @@ export async function getBoardPackData(filters = {}) {
 // thresholds.js KPI_QUARTERLY_TARGETS). The KPI Tracker reads them here and edits
 // write straight back, so the client owns their targets without a code change.
 // ACTUALS are never stored here — only targets. RLS: authenticated read+write.
+//
+// PER YEAR (year picker): targets are stored one row per KPI per year (`year` column,
+// migration 20261210000000). A year with no row for a KPI gets an EMPTY row built from the
+// KPI's definition (label/unit/direction), so the register still lists it, editable, as
+// "no target set" — never the previous year's figure. Before that migration is applied the
+// table has no `year`: every row is 2026's, and other years read empty and are not editable.
+const KPI_DEFINITION_YEAR = 2026 // the year whose rows carry every KPI's label/unit/direction
+const isMissingYearColumn = (error) => error && (error.code === '42703' || /column .*year.* does not exist/i.test(error.message || ''))
+
+const emptyTargetRow = (def, year, yearAware) => ({
+  kpi_key: def.kpi_key,
+  label: def.label,
+  unit: def.unit,
+  lower_is_better: def.lower_is_better,
+  q1: null, q2: null, q3: null, q4: null, fy: null,
+  note: null,
+  source: 'placeholder',
+  year,
+  // not stored yet; editable once the per-year column exists
+  unsaved: true,
+  readOnly: !yearAware,
+})
+
 export async function getKpiTargets() {
-  const { data, error } = await supabase.from('kpi_targets').select('*')
+  const y = REPORTING_YEAR
+  let yearAware = true
+  let { data, error } = await supabase.from('kpi_targets').select('*').in('year', [y, KPI_DEFINITION_YEAR])
+  if (isMissingYearColumn(error)) {
+    yearAware = false
+    ;({ data, error } = await supabase.from('kpi_targets').select('*'))
+    data = (data || []).map((r) => ({ ...r, year: KPI_DEFINITION_YEAR }))
+  }
   if (error) throw error
   const byKey = {}
-  for (const r of data || []) byKey[r.kpi_key] = r
+  for (const r of data || []) if (r.year === y) byKey[r.kpi_key] = r
+  for (const def of data || []) {
+    if (def.year === KPI_DEFINITION_YEAR && !byKey[def.kpi_key]) byKey[def.kpi_key] = emptyTargetRow(def, y, yearAware)
+  }
   return byKey
 }
 
@@ -729,10 +764,28 @@ export async function updateKpiTarget(kpiKey, period, value) {
   // Setting a target by hand IS a client decision, so the row stops being a BrainD
   // placeholder the moment it is edited — otherwise an edited figure would keep
   // carrying the "provisional" marker and the reforecast note that no longer applies.
+  const y = REPORTING_YEAR
+  const patch = { [period]: v, source: 'client', note: null, updated_by: 'edited in the dashboard' }
+  const existing = await supabase.from('kpi_targets').select('kpi_key').eq('kpi_key', kpiKey).eq('year', y).maybeSingle()
+  if (isMissingYearColumn(existing.error)) {
+    // Table not yet per-year: only the 2026 targets exist and can be edited.
+    if (y !== KPI_DEFINITION_YEAR) throw new Error(`${y} targets can be entered once the per-year targets update is applied to the database.`)
+    const { data, error } = await supabase.from('kpi_targets').update(patch).eq('kpi_key', kpiKey).select().single()
+    if (error) throw error
+    return data
+  }
+  if (existing.error) throw existing.error
+  if (existing.data) {
+    const { data, error } = await supabase.from('kpi_targets').update(patch).eq('kpi_key', kpiKey).eq('year', y).select().single()
+    if (error) throw error
+    return data
+  }
+  // First target for this KPI in this year: create the year's row from the KPI's definition.
+  const def = await supabase.from('kpi_targets').select('label,unit,lower_is_better').eq('kpi_key', kpiKey).eq('year', KPI_DEFINITION_YEAR).single()
+  if (def.error) throw def.error
   const { data, error } = await supabase
     .from('kpi_targets')
-    .update({ [period]: v, source: 'client', note: null, updated_by: 'edited in the dashboard' })
-    .eq('kpi_key', kpiKey)
+    .insert({ kpi_key: kpiKey, year: y, ...def.data, q1: null, q2: null, q3: null, q4: null, fy: null, ...patch })
     .select()
     .single()
   if (error) throw error
@@ -939,7 +992,7 @@ export async function getMetricSource(metricKey, filters = {}) {
     // fact_channel_daily — and it is scoped by the campaign's own `quarter` and its
     // multi-market `regions` array, not by an activity date. Reading the wrong table here
     // would have shown a breakdown of 0 against a non-zero tile.
-    rows = await fetchAll(() => {
+    rows = REPORTING_YEAR !== LINKEDIN_TABLE_YEAR ? [] : await fetchAll(() => {
       let q = supabase.from('linkedin_campaign_2026')
         .select('campaign_key,campaign_name,region_code,regions,impressions,clicks,leads,quarter')
       if (filters.region && filters.region !== 'all') q = q.contains('regions', [filters.region])
@@ -975,7 +1028,7 @@ export async function getMetricSource(metricKey, filters = {}) {
         if (filters.quarter && filters.quarter !== 'ytd') {
           q = q.eq('year', REPORTING_YEAR).eq('quarter', Number(String(filters.quarter).replace('q', '')))
         } else {
-          q = q.gte('year', HISTORY_START_YEAR)
+          q = q.eq('year', REPORTING_YEAR)
         }
         q = q.lte('activity_date', toDateCapIso())
         if (filters.region && filters.region !== 'all') q = q.eq('region_code', filters.region)
@@ -1161,7 +1214,12 @@ export async function getVerificationData(filters = {}) {
 //
 // Returns a nested map: { [kpiKey]: { [period]: row } }.
 export async function getKpiManual() {
-  const { data, error } = await supabase.from('kpi_manual').select('*')
+  // Per year (see getKpiTargets). Before the per-year column exists every row is 2026's.
+  let { data, error } = await supabase.from('kpi_manual').select('*').eq('year', REPORTING_YEAR)
+  if (isMissingYearColumn(error)) {
+    ;({ data, error } = await supabase.from('kpi_manual').select('*'))
+    if (REPORTING_YEAR !== KPI_DEFINITION_YEAR) data = []
+  }
   if (error) throw error
   const byKey = {}
   for (const r of data || []) {
@@ -1188,14 +1246,18 @@ export async function upsertKpiManual({ kpiKey, period, field = 'value', kind = 
       v = n
     }
   }
-  const { data, error } = await supabase
+  const row = { kpi_key: kpiKey, period, [col]: v, updated_at: new Date().toISOString(), updated_by: 'entered in the dashboard' }
+  let { data, error } = await supabase
     .from('kpi_manual')
-    .upsert(
-      { kpi_key: kpiKey, period, [col]: v, updated_at: new Date().toISOString(), updated_by: 'entered in the dashboard' },
-      { onConflict: 'kpi_key,period' },
-    )
+    .upsert({ ...row, year: REPORTING_YEAR }, { onConflict: 'kpi_key,year,period' })
     .select()
     .single()
+  if (isMissingYearColumn(error) || error?.code === '42P10') {
+    // Table not yet per-year (42703), or per-year but its key not yet swapped (42P10: no
+    // unique key on kpi_key,year,period). Only 2026 values can be stored until then.
+    if (REPORTING_YEAR !== KPI_DEFINITION_YEAR) throw new Error(`${REPORTING_YEAR} values can be entered once the per-year KPI update is applied to the database.`)
+    ;({ data, error } = await supabase.from('kpi_manual').upsert(row, { onConflict: 'kpi_key,period' }).select().single())
+  }
   if (error) throw error
   return data
 }
@@ -1401,6 +1463,7 @@ export async function getCurrentVsOngoing(filters = {}) {
     .from('v_opportunity')
     .select('opp_id,opp_name,account_name,campaign_name,stage_name,campaign_key,channel_name,campaign_type,region_code,created_date,close_date,is_won,is_closed,amount_eur,margin_eur')
     .gte('created_date', `${HISTORY_START_YEAR}-01-01`)
+    .lte('created_date', REPORTING_END_ISO)
   if (filters.region && filters.region !== 'all') oppQ = oppQ.eq('region_code', filters.region)
   const [opps, factRows, overrides] = await Promise.all([
     fetchAll(() => oppQ, ['opp_id']),
@@ -1547,7 +1610,8 @@ export async function getCampaignOpportunities(campaignKeys = []) {
     .from('v_opportunity')
     .select('opp_id,opp_name,account_name,campaign_name,campaign_key,stage_name,is_won,is_closed,amount_eur,margin_eur,created_date,close_date')
     .in('campaign_key', keys)
-    .gte('created_date', `${HISTORY_START_YEAR}-01-01`), ['opp_id'])
+    .gte('created_date', `${HISTORY_START_YEAR}-01-01`)
+    .lte('created_date', REPORTING_END_ISO), ['opp_id'])
   const opps = rows
     .map((r) => ({
       oppId: r.opp_id,
@@ -1612,7 +1676,8 @@ export async function getUnassignedOpps() {
     .from('v_opportunity_cycle')
     .select('opp_id,opp_name,account_name,campaign_name,channel_name,created_date,close_date,is_won,is_closed,amount_eur')
     .eq('region_code', 'UNASSIGNED')
-    .gte('created_date', `${HISTORY_START_YEAR}-01-01`), ['opp_id'])
+    .gte('created_date', `${HISTORY_START_YEAR}-01-01`)
+    .lte('created_date', REPORTING_END_ISO), ['opp_id'])
   return {
     opps: rows
       .map((r) => ({
@@ -1749,11 +1814,12 @@ export async function getChannel(channelName, filters, excludeTypes = null, only
 // **2026 Website Leads** Salesforce campaign (she confirmed "use the 2026 Website Leads
 // campaign as the source") — not the whole Organic SEO channel (which mixed in other
 // inbound-web campaigns and inflated the "1,720 leads / 72 MQL" she flagged), and not the
-// prior-year Website-Leads lists. Matched by campaign name starting "2026 … website lead".
+// prior-year Website-Leads lists. Matched by campaign name starting "<selected year> … website lead"
+// (CWSI names a new one each year, e.g. "2027 Website Leads").
 export async function getWebsiteLeads(filters = {}) {
   const scoped = { region: filters.region, quarter: filters.quarter }
   const rows = await fetchAll(
-    () => applyFilters(supabase.from('v_fact_enriched').select(FACT_COLS), scoped).ilike('campaign_name', '2026%website lead%'),
+    () => applyFilters(supabase.from('v_fact_enriched').select(FACT_COLS), scoped).ilike('campaign_name', `${REPORTING_YEAR}%website lead%`),
     ['fact_id'],
   )
   const campaigns = [...new Set(rows.map((r) => r.campaign_name).filter(Boolean))]
@@ -1769,6 +1835,8 @@ export async function getWebsiteLeads(filters = {}) {
 // several sends counts each time) — replaces the old campaign-level audience_size, which
 // was the enrolment list, not receipt.
 export async function getEmailReport(filters = {}) {
+  // The page lists the client's named 2026 campaigns; another year has no list yet.
+  if (REPORTING_YEAR !== EMAIL_LIST_YEAR) return { hasData: false, noList: true, campaigns: [] }
   // region + quarter only — never the global channel/campaign/pillar (these campaigns
   // span the SEO + Email channels; the scoping is the pinned key list below).
   const scoped = { region: filters.region, quarter: filters.quarter }
@@ -2008,6 +2076,12 @@ export async function getCampaignsForChannel(channelId) {
 // daily trend. Region scopes it; the QUARTER filter is intentionally ignored
 // (a cumulative snapshot is not a quarter slice) — the as-of date is shown.
 export async function getLinkedInSnapshot(filters = {}) {
+  // The LinkedIn table holds the 2026 campaigns only (loaded from the client's Ads exports).
+  // Another year has no LinkedIn rows until its export is loaded, so say so rather than
+  // showing 2026 campaigns under a 2027 pill.
+  if (REPORTING_YEAR !== LINKEDIN_TABLE_YEAR) {
+    return { hasData: false, outOfQuarter: true, noYearData: true, campaigns: [], totals: null, efficiency: null }
+  }
   // LI4 / LI5: the LinkedIn snapshot reads Margot's authoritative 3-campaign table
   // (linkedin_campaign_2026) — her EUR budgets + updated spend from the LinkedIn Ads exports
   // (Protect Data = event + boost; Data That Moves = NL + Benelux; E7 = Ireland). Budgets are
@@ -2049,7 +2123,7 @@ export async function getLinkedInSnapshot(filters = {}) {
         .from('v_fact_enriched')
         .select('fact_id,campaign_key,leads')
         .in('campaign_key', sfLeadKeys)
-        .gte('year', HISTORY_START_YEAR)
+        .eq('year', REPORTING_YEAR)
         .lte('activity_date', toDateCapIso()), ['fact_id'])
       for (const r of lr) sfLeadsByKey[r.campaign_key] = (sfLeadsByKey[r.campaign_key] || 0) + (Number(r.leads) || 0)
     } catch { /* SF-linked leads best-effort; falls back to 0 */ }
@@ -2114,7 +2188,7 @@ export async function getLinkedInSnapshot(filters = {}) {
         .from('v_fact_enriched')
         .select('fact_id,region_code,pipeline_value,closed_won_value,pipeline_margin_value,margin_value')
         .eq('channel_name', 'LinkedIn Paid')
-        .gte('year', HISTORY_START_YEAR)
+        .eq('year', REPORTING_YEAR)
         .lte('activity_date', toDateCapIso())
       if (filters.region && filters.region !== 'all') q = q.eq('region_code', filters.region)
       return q
@@ -2212,7 +2286,7 @@ export async function getEmailEngagement(filters = {}) {
       .from('v_fact_enriched')
       .select('fact_id,campaign_key')
       .eq('channel_name', 'Email')
-      .gte('year', HISTORY_START_YEAR)
+      .eq('year', REPORTING_YEAR)
       .lte('activity_date', toDateCapIso()),
     ['fact_id'],
   )
@@ -2286,9 +2360,9 @@ export async function getEvents(filters = {}) {
     if (filters.quarter && filters.quarter !== 'ytd') {
       q = q.eq('year', REPORTING_YEAR).eq('quarter', Number(String(filters.quarter).replace('q', '')))
     } else {
-      q = q.gte('year', HISTORY_START_YEAR)
+      q = q.eq('year', REPORTING_YEAR)
     }
-    q = q.lte('activity_date', toDateCapIso()) // to-date cap (Q2 2026 close) — no Q3+ webinars
+    q = q.lte('activity_date', toDateCapIso()) // to-date cap: min(today, end of the selected year)
     if (filters.region && filters.region !== 'all') q = q.eq('region_code', filters.region)
     return q
   }, ['event_key'])
@@ -2549,8 +2623,13 @@ export async function getCampaignThemes(filters = {}) {
   const campaigns = [...groupBy(rows, 'campaign_key')].map(([key, rs]) => {
     const name = rs[0]?.campaign_name || key || 'Unattributed'
     const startDate = rs.find((r) => r.campaign_start_date)?.campaign_start_date || null
-    const autoTheme = themeForCampaign(name, key, startDate)
-    const pinned = overrides[key]?.theme || null
+    // An EARLIER year's campaign can still produce results in this year; it counts, under
+    // Other, never inside this year's quarterly themes. Its saved Theme placement (a
+    // quarter key with no year) was made for its own year, so it does not apply here.
+    const cy = campaignYear(name, startDate)
+    const otherYear = cy != null && cy !== REPORTING_YEAR
+    const autoTheme = otherYear ? themeMeta('other') : themeForCampaign(name, key, startDate)
+    const pinned = otherYear ? null : overrides[key]?.theme || null
     const theme = pinned ? themeMeta(pinned) : autoTheme
     const won = sum(rs, 'closed_won_count')
     const sql = Math.max(sum(rs, 'sql_count'), sum(rs, 'opp_count'))
@@ -2586,8 +2665,11 @@ export async function getCampaignThemes(filters = {}) {
   // to the Overview), except Q3/Q4-dated activity, which lists automatically (her list
   // predates the Q3 and Q4 windows). A curated row renders even at all-zeros — the list is hers,
   // not activity-driven.
+  // The curated list is the client's 2026 list; another year has none (yet), so every
+  // dated activity of that year lists automatically under its quarter's theme.
+  const curated = REPORTING_YEAR === CURATION_YEAR
   const byKey = new Map(campaigns.map((c) => [c.campaignKey, c]))
-  const curatedRows = CURATED_CAMPAIGNS.map((cc) => {
+  const curatedRows = (curated ? CURATED_CAMPAIGNS : []).map((cc) => {
     const members = cc.keys.map((k) => byKey.get(k)).filter(Boolean)
     const sumk = (k) => members.reduce((a, m) => a + (Number(m[k]) || 0), 0)
     // The curated quarter is the QUARTERLY CAMPAIGN the activity belongs to, not when it ran:
@@ -2620,9 +2702,9 @@ export async function getCampaignThemes(filters = {}) {
   })
   // A saved placement (campaign_overrides.theme) always wins, so an activity moved by hand stays
   // where it was put; otherwise only Q3/Q4-dated activity lists automatically, the rest is Other.
-  const AUTO_LISTED = new Set(['Q3', 'Q4'])
+  const AUTO_LISTED = new Set(curated ? ['Q3', 'Q4'] : ['Q1', 'Q2', 'Q3', 'Q4'])
   const rest = campaigns
-    .filter((c) => !CURATED_KEY_SET.has(c.campaignKey))
+    .filter((c) => !curated || !CURATED_KEY_SET.has(c.campaignKey))
     .map((c) => (c.themeOverridden || AUTO_LISTED.has(c.theme.quarter) ? c : { ...c, theme: themeMeta('other') }))
   const allRows2 = [...curatedRows, ...rest]
 
@@ -3043,7 +3125,7 @@ export async function getOutreachAttributedMeetings(filters = {}) {
     } else {
       q = q.eq('year', REPORTING_YEAR)
     }
-    q = q.lte(dateCol, toDateCapIso()) // to-date cap (Q2 2026 close)
+    q = q.lte(dateCol, toDateCapIso()) // to-date cap: min(today, end of the selected year)
     if (filters.region && filters.region !== 'all') q = q.eq('region_code', filters.region)
     return q
   }
@@ -3313,7 +3395,7 @@ function applyWebFilters(q, f = {}) {
   if (f.quarter && f.quarter !== 'ytd') {
     q = q.eq('year', REPORTING_YEAR).eq('quarter', Number(String(f.quarter).replace('q', '')))
   } else {
-    q = q.gte('year', HISTORY_START_YEAR)
+    q = q.eq('year', REPORTING_YEAR)
   }
   q = q.lte('activity_date', capIso(f)) // to-date cap — GA4/SEO stop at the reporting window end
   if (f.region && f.region !== 'all') q = q.eq('region_code', f.region)
@@ -3496,10 +3578,15 @@ export async function getMarketingSpend(filters = {}) {
   // One unfiltered fetch (the tracker is small), scoped in JS — because the page needs BOTH
   // the scoped view (current region/quarter) and the FULL-YEAR totals: the annual budget and
   // MDF utilisation must not shrink when a quarter pill is active (W4, 11 Aug).
-  const allRows = await fetchAll(() => supabase
+  // Only the SELECTED year's rows: the tracker labels each row's quarter "Q1 2026", and a
+  // row without that label falls back to its date. Without this the full-year budget tile
+  // would add one year's spend to the next.
+  const inYear = (r) =>
+    r.quarter ? String(r.quarter).endsWith(` ${REPORTING_YEAR}`) : String(r.activity_date || '').startsWith(`${REPORTING_YEAR}-`)
+  const allRows = (await fetchAll(() => supabase
     .from('v_marketing_spend')
-    .select('spend_id,amount,currency,region_code,quarter,budget_line,primary_audience,status'),
-  ['spend_id']) // unique PK
+    .select('spend_id,amount,currency,region_code,quarter,activity_date,budget_line,primary_audience,status'),
+  ['spend_id'])).filter(inYear) // unique PK
   const regionRows = filters.region && filters.region !== 'all'
     ? allRows.filter((r) => r.region_code === filters.region)
     : allRows
@@ -3656,5 +3743,58 @@ export async function getLinkedInPage(filters = {}) {
     hasData: rows.length > 0,
     // Which pages are in scope, so the KPI row can name them rather than implying one global page.
     regions: [...new Set(rows.map((r) => r.region_code))].sort(),
+  }
+}
+
+// ---- lemlist (outbound email from Dec 2026) ---------------------------------
+// CWSI's outbound email moved from Outreach.io to lemlist in Dec 2026. lemlist lives in its OWN
+// tables (fed daily by n8n "lemlist_ingest") and is never summed with Outreach: the Outbound
+// Email page shows the two as separate sources. Figures are activity per day, summed over the
+// selected quarter / year (to date). lemlist has no region (campaign names carry language, not
+// region), so a region filter other than All shows a note instead of mis-scoped numbers.
+// Opens/clicks are not tracked (CWSI's choice), so no open or click rate is shown.
+export async function getLemlist({ region = 'all', quarter = 'ytd' } = {}) {
+  const [from, to] = quarterWindow(quarter)
+  const [campRes, daily, steps] = await Promise.all([
+    supabase.from('lemlist_campaign').select('campaign_id,campaign_name,status,language,created_at,leads'),
+    fetchAll(() => supabase.from('fact_lemlist_campaign_daily')
+      .select('activity_date,campaign_id,leads_reached,leads_replied,leads_interested,leads_unsubscribed,emails_sent,emails_delivered,emails_bounced,emails_replied,meetings_booked')
+      .gte('activity_date', from).lte('activity_date', to), ['activity_date', 'campaign_id']),
+    fetchAll(() => supabase.from('fact_lemlist_step_daily')
+      .select('activity_date,campaign_id,step_index,task_type,sent,delivered,replied,bounced,unsubscribed')
+      .gte('activity_date', from).lte('activity_date', to), ['activity_date', 'campaign_id', 'step_index']),
+  ])
+  if (campRes.error) throw campRes.error
+  const campaigns = campRes.data || []
+  const KEYS = ['leads_reached', 'leads_replied', 'leads_interested', 'leads_unsubscribed', 'emails_sent', 'emails_delivered', 'emails_bounced', 'emails_replied', 'meetings_booked']
+  const zero = () => Object.fromEntries(KEYS.map((k) => [k, 0]))
+  const byCamp = new Map(campaigns.map((c) => [c.campaign_id, { ...c, ...zero() }]))
+  const total = zero()
+  for (const r of daily) {
+    const c = byCamp.get(r.campaign_id)
+    for (const k of KEYS) {
+      const v = Number(r[k]) || 0
+      total[k] += v
+      if (c) c[k] += v
+    }
+  }
+  const stepMap = new Map()
+  for (const s of steps) {
+    const key = `${s.campaign_id}|${s.step_index}`
+    const cur = stepMap.get(key) || { campaign_id: s.campaign_id, step_index: s.step_index, task_type: s.task_type, sent: 0, delivered: 0, replied: 0, bounced: 0, unsubscribed: 0 }
+    for (const k of ['sent', 'delivered', 'replied', 'bounced', 'unsubscribed']) cur[k] += Number(s[k]) || 0
+    stepMap.set(key, cur)
+  }
+  const nameOf = (id) => byCamp.get(id)?.campaign_name || id
+  return {
+    regionSplit: false,
+    regionScoped: region && region !== 'all',
+    window: { from, to },
+    lastDay: daily.reduce((m, r) => (r.activity_date > m ? r.activity_date : m), ''),
+    total,
+    campaigns: [...byCamp.values()].sort((a, b) => a.campaign_name.localeCompare(b.campaign_name)),
+    steps: [...stepMap.values()].map((s) => ({ ...s, campaign_name: nameOf(s.campaign_id) }))
+      .sort((a, b) => a.campaign_name.localeCompare(b.campaign_name) || a.step_index - b.step_index),
+    anySent: total.emails_sent > 0 || campaigns.some((c) => (c.leads || 0) > 0),
   }
 }

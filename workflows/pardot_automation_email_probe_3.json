@@ -1,0 +1,357 @@
+{
+  "name": "pardot_automation_email_probe_3",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AE automation-email probe 3 (read-only)\n\nProbe 2 proved the v4 visitor-activity query filters by campaign. This checks (1) whether v4 email stats work on an automated send's list email id, and (2) the activity volume per campaign, to size the ingestion and give totals to verify it against.\n\nWRITES NOTHING. Run once and send the **Verdict** output.",
+        "height": 260,
+        "width": 520
+      },
+      "id": "16c7a4ed-d958-446d-9672-207eb8d788ab",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "520de962-16ba-4732-ae8e-8952897f849b",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv3z000000k9cQCAQ",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2726d90d-0efd-4bda-a111-07076e3113a2",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/email/version/4/do/stats/id/1472126304?format=json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "e643efb4-9989-4f50-8227-ecacf4a9fd3e",
+      "name": "R1 v4 stats on list email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/list-emails/1472126304?fields=id,name,campaignId,sentAt,isSent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "9f59dee2-33d8-4a8e-88b1-cf632731e45a",
+      "name": "R2 v5 list email by id",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/visitorActivity/version/4/do/query?format=json&campaign_id=289875&created_after=2026-01-01&limit=200",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "cc271574-fee5-4687-b5da-68a099d1bbab",
+      "name": "R4 E3/E5 sample (no type filter)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One activity-count query per campaign × activity type. limit=1: we only want total_results.\nconst TYPES = { 6: 'Email sent', 11: 'Email open', 1: 'Email click', 12: 'Unsubscribe', 13: 'Bounce', 17: 'Spam complaint' };\nconst CAMPAIGNS = { 283376: 'E7 Offering Workflow', 289875: 'E3/E5 Capabilities Workflow' };\nconst out = [];\nfor (const [cid, cname] of Object.entries(CAMPAIGNS))\n  for (const [t, tname] of Object.entries(TYPES))\n    out.push({ json: { campaign_id: Number(cid), campaign: cname, type: Number(t), type_name: tname } });\nreturn out;\n"
+      },
+      "id": "31049336-8654-41b5-b58e-93d12b74e834",
+      "name": "Make count queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/visitorActivity/version/4/do/query?format=json&campaign_id={{ $json.campaign_id }}&type={{ $json.type }}&created_after=2026-01-01&limit=1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          }
+        }
+      },
+      "id": "71fe8929-6f5b-448e-be7c-abdc50196d65",
+      "name": "R3 v4 activity counts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const stats = $('R1 v4 stats on list email').first().json || {};\nconst le = $('R2 v5 list email by id').first().json || {};\nconst sample = $('R4 E3/E5 sample (no type filter)').first().json || {};\nconst counts = $('Make count queries').all().map((i, idx) => {\n  const r = $('R3 v4 activity counts').all()[idx]?.json || {};\n  const res = (r.body && r.body.result) || {};\n  return { campaign: i.json.campaign, activity: i.json.type_name, status: r.statusCode,\n           total: res.total_results != null ? Number(res.total_results) : null,\n           error: r.statusCode === 200 ? null : JSON.stringify(r.body || {}).slice(0, 200) };\n});\nconst sres = (sample.body && sample.body.result) || {};\nlet va = sres.visitor_activity || []; if (!Array.isArray(va)) va = [va];\nconst types = {}; const lists = {};\nfor (const a of va) { types[`${a.type} ${a.type_name}`] = (types[`${a.type} ${a.type_name}`] || 0) + 1; if (a.list_email_id) lists[a.list_email_id] = (lists[a.list_email_id] || 0) + 1; }\nreturn [{ json: {\n  v4_stats_on_list_email: { status: stats.statusCode, body: JSON.stringify(stats.body || {}).slice(0, 700) },\n  v5_list_email_read: { status: le.statusCode, body: JSON.stringify(le.body || {}).slice(0, 500) },\n  activity_totals: counts,\n  e3e5_sample: { status: sample.statusCode, total_results: sres.total_results ?? null, types, distinct_list_emails_in_sample: Object.keys(lists).length, list_email_ids: Object.keys(lists).slice(0, 15) },\n} }];\n"
+      },
+      "id": "e427fa68-99c3-4ece-9a2b-d0eb1bcd82ef",
+      "name": "Verdict",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "R1 v4 stats on list email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "R1 v4 stats on list email": {
+      "main": [
+        [
+          {
+            "node": "R2 v5 list email by id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "R2 v5 list email by id": {
+      "main": [
+        [
+          {
+            "node": "R4 E3/E5 sample (no type filter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "R4 E3/E5 sample (no type filter)": {
+      "main": [
+        [
+          {
+            "node": "Make count queries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make count queries": {
+      "main": [
+        [
+          {
+            "node": "R3 v4 activity counts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "R3 v4 activity counts": {
+      "main": [
+        [
+          {
+            "node": "Verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

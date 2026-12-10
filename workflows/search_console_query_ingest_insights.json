@@ -1,0 +1,314 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## GSC query/keyword -> fact_seo_query_daily (10-DAY WINDOW LOOP)\n\nSelf-serve SEO keyword feed. Fills the 'Top keywords per category' panel.\n\nPROPERTY: Domain  sc-domain:cwsisecurity.com  (same as search_console_ingest; covers subdomains). Verify the Domain property first or the API 403s.\nDimension = [date, query]; NO region dim.\n\n2026-ONLY + MEMORY-SAFE:\n'Build Date Windows' splits the range into 10-day windows and 'Loop Over Windows' (batchSize 1) fetches + writes ONE window at a time, so we never hold the whole backfill in memory. The window start is CLAMPED to year_floor (2026-01-01), so pre-2026 data is NEVER fetched, whatever lookback_days is.\n\nLOOKBACK:\n- DAILY: lookback_days = 7  (-> one ~9-day window).\n- ONE-TIME 2026 BACKFILL: set lookback_days = 175, run once (~17 windows Jan 1 -> today), confirm rows, then RESET to 7.\n  (Any value >=170 covers all of 2026 so far; the 2026-01-01 floor stops it going earlier.)\n\nIDEMPOTENT: Upsert uses ON CONFLICT (activity_date, query, source) -> re-running NEVER duplicates; it updates the same row. Safe to re-run any time.\n\nAFTER IMPORT:\n1. 'Config': gsc_site_url already set; set lookback_days (175 for backfill, then 7).\n2. Select the Google OAuth2 cred (webmasters.readonly) on the GSC HTTP node.\n3. 'Loop Over Windows': output 'loop' -> GSC HTTP; 'done' -> nothing. n8n sometimes renders these swapped.\n4. GSC lags ~2 days; windows end at today-2. GSC anonymises low-volume queries (summed query clicks < fact_seo_daily). Expected.",
+        "height": 540,
+        "width": 540
+      },
+      "id": "qn-sticky-1",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        32,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 5,
+              "triggerAtMinute": 40
+            }
+          ]
+        }
+      },
+      "id": "qn-trigger",
+      "name": "Daily 05:40",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "gsc_site_url",
+              "value": "https://insights.cwsisecurity.com/",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "lookback_days",
+              "value": 7,
+              "type": "number"
+            },
+            {
+              "id": "a3",
+              "name": "year_floor",
+              "value": "2026-01-01",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "qn-config",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        192,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build 10-day date windows from max(year_floor, today-2-lookback) to today-2.\n// CLAMPED at year_floor (2026-01-01) so pre-2026 data is never fetched\n// (reporting is 2026-only). GSC data lags ~2 days, so the window ends at today-2.\nconst cfg = $('Config').first().json;\nconst lookback = Number(cfg.lookback_days) || 7;\nconst floorStr = String(cfg.year_floor || '2026-01-01');\nconst STEP = 10;   // days per window\nconst LAG = 2;     // GSC reporting lag\n\nconst ymd = (d) => d.toISOString().slice(0, 10);\nconst addDays = (d, n) => { const x = new Date(d.getTime()); x.setUTCDate(x.getUTCDate() + n); return x; };\n\nconst now = new Date();\nconst end = addDays(now, -LAG);                 // endDate = today-2\nlet start = addDays(now, -(lookback + LAG));    // lookback window start\nconst floor = new Date(floorStr + 'T00:00:00Z');\nif (start.getTime() < floor.getTime()) start = floor;  // never before 2026-01-01\n\nconst windows = [];\nlet ws = new Date(start.getTime());\nwhile (ws.getTime() <= end.getTime()) {\n  let we = addDays(ws, STEP - 1);\n  if (we.getTime() > end.getTime()) we = end;\n  windows.push({ json: { startDate: ymd(ws), endDate: ymd(we) } });\n  ws = addDays(we, 1);\n}\nif (windows.length === 0) windows.push({ json: { startDate: ymd(end), endDate: ymd(end) } });\nreturn windows;"
+      },
+      "id": "qn-windows",
+      "name": "Build Date Windows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        384,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "qn-loopwin",
+      "name": "Loop Over Windows",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        592,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/webmasters/v3/sites/{{ encodeURIComponent($('Config').first().json.gsc_site_url) }}/searchAnalytics/query",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"startDate\": \"{{ $json.startDate }}\",\n  \"endDate\": \"{{ $json.endDate }}\",\n  \"dimensions\": [\"date\", \"query\"],\n  \"rowLimit\": 25000\n}",
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "body",
+                    "name": "startRow",
+                    "value": "={{ $pageCount * 25000 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ ($response.body.rows || []).length < 25000 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 80,
+              "requestInterval": 300
+            }
+          }
+        }
+      },
+      "id": "qn-http",
+      "name": "GSC: Query by Keyword",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        816,
+        736
+      ],
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "aGp39YlpqVwDaBTl",
+          "name": "CWSI Oauth"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keywords for the insights.cwsisecurity.com property (own workflow: this feed is\n// the largest in the account, so the two properties are kept apart rather than doubling\n// one loop).\n// Property these keyword rows belong to. Part of the fact grain since 24 Aug — without\n// it a second property's rows collide with the first's and overwrite them.\nconst SITE = \"https://insights.cwsisecurity.com/\";\n// GSC date x query for the CURRENT 10-day window (may span multiple pages) ->\n// fact_seo_query_daily rows. No throw on empty (a backfill must survive a thin\n// window); auth/config errors still surface at the HTTP node.\nconst items = $input.all();\nlet rows = [];\nfor (const it of items) { rows = rows.concat((it.json && it.json.rows) || []); }\nconst out = [];\nfor (const r of rows) {\n  const keys = r.keys || [];\n  const date = String(keys[0] || '');\n  const query = String(keys[1] || '');\n  if (date.length !== 10 || !query) continue;\n  out.push({\n    activity_date: date,\n    query: query,\n    clicks: Number(r.clicks) || 0,\n    impressions: Number(r.impressions) || 0,\n    ctr: Number(r.ctr) || 0,\n    avg_position: Number((Number(r.position) || 0).toFixed(2)),\n    source: 'gsc',\n    site_url: SITE,\n  });\n}\nreturn out.map((json) => ({ json }));"
+      },
+      "id": "qn-build",
+      "name": "Build Query Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        736
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fact_seo_query_daily\n  (activity_date, query, clicks, impressions, ctr, avg_position, source, site_url)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8)\nON CONFLICT ON CONSTRAINT uq_fact_seo_query_grain DO UPDATE SET\n  clicks = EXCLUDED.clicks,\n  impressions = EXCLUDED.impressions,\n  ctr = EXCLUDED.ctr,\n  avg_position = EXCLUDED.avg_position,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.activity_date, $json.query, $json.clicks, $json.impressions, $json.ctr, $json.avg_position, $json.source, $json.site_url] }}"
+        }
+      },
+      "id": "qn-upsert",
+      "name": "Upsert fact_seo_query_daily",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1232,
+        736
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO data_quality_log (source, run_date, rows_in, rows_written, issues, issue_pct)\nVALUES ('gsc_query_insights', CURRENT_DATE, $1, $2, 0, 0);",
+        "options": {
+          "queryBatching": "single",
+          "queryReplacement": "={{ [$('Build Query Rows').all().length, $('Build Query Rows').all().length] }}"
+        }
+      },
+      "id": "qn-dqlog",
+      "name": "Write data_quality_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1440,
+        736
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Build Date Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Date Windows": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Windows": {
+      "main": [
+        [],
+        [
+          {
+            "node": "GSC: Query by Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GSC: Query by Keyword": {
+      "main": [
+        [
+          {
+            "node": "Build Query Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Query Rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_seo_query_daily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert fact_seo_query_daily": {
+      "main": [
+        [
+          {
+            "node": "Write data_quality_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write data_quality_log": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 05:40": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "a95cb778eae0663b4dfe0798e4303eb96d7283a0fa7c7bd7d64566afea813e43"
+  },
+  "name": "search_console_query_ingest_insights"
+}

@@ -82,18 +82,23 @@ SELECT 'email_rates_lte_100' AS check_name,
 FROM fact_ae_email
 WHERE snapshot_date = (SELECT max(snapshot_date) FROM fact_ae_email);
 
--- 7. Outreach attribution only counts CONTACTED prospects (view-level rule): every
---    attribution row must have a contacted-prospect witness — a prospect in that
---    sequence, on that opp's contacts, whose state is not pending/failed/bounced.
---    (An opp can ALSO have other contacts still queued in the sequence; that doesn't
---    invalidate the attribution, so the check looks for a witness, not for absence.)
-SELECT 'outreach_contacted_only' AS check_name,
-  (SELECT count(*) FROM v_outreach_attributed_opps o
+-- 7. Outreach opportunities are exactly the deals whose Salesforce primary campaign is an
+--    Outreach workflow campaign (client basis 20 Aug, applied 26 Oct 2026), each tagged with a
+--    workstream; and every attributed meeting passes all four meeting conditions.
+SELECT 'outreach_opps_campaign_linked' AS check_name,
+  (SELECT count(*) FROM v_outreach_attributed_opps WHERE workstream IS NULL) = 0
+  AND (SELECT count(*) FROM v_outreach_attributed_opps) =
+      (SELECT count(*) FROM fact_opportunity o
+         LEFT JOIN dim_campaign dc ON dc.campaign_key = o.campaign_key AND dc.is_current
+        WHERE COALESCE(dc.campaign_name, o.campaign_name) ~* '^2026 - outreach (secure .*|sopro|microsoft tum) workflow') AS ok;
+
+SELECT 'outreach_meetings_replied_rule' AS check_name,
+  (SELECT count(*) FROM v_outreach_meetings_v2 m
     WHERE NOT EXISTS (
-      SELECT 1 FROM fact_outreach_prospect p
-      JOIN fact_opportunity_contact oc ON oc.opp_id = o.opp_id AND lower(oc.contact_email) = lower(p.email)
-      WHERE p.sequence_id = o.sequence_id AND p.state NOT IN ('pending','failed','bounced')
-    )) = 0 AS ok;
+      SELECT 1 FROM v_outreach_meeting_candidates c
+      WHERE c.meeting_key = m.meeting_key AND c.sequence_id = m.sequence_id
+        AND c.was_emailed AND c.after_first_touch AND c.replied_to_outreach
+        AND c.within_reply_window AND NOT c.existing_relationship)) = 0 AS ok;
 
 -- 8. The 11 curated campaign rows + the 4 email families resolve to live SF campaigns.
 --    (Keys mirrored from src/data/pinnedCampaigns.js — update BOTH if the client renames.)

@@ -1,6 +1,6 @@
 // ---- Board Pack figure set (T-7, enriched) --------------------------------
 // The differentiator. The APP computes EVERY number here, from the warehouse;
-// the AI layer (n8n → Claude) only narrates the figures we supply, and the
+// the AI layer (n8n → OpenAI) only narrates the figures we supply, and the
 // post-generation validator (traceValidator.js) checks that every number in the
 // generated text traces back to one of these. Never invent a number.
 //
@@ -28,7 +28,7 @@
 
 import { getBoardPackData, getKpiTargets } from './queries'
 import { FY_TARGETS, CONVERSION_TARGETS } from './thresholds'
-import { isNA, REGIONS, QUARTER_PILLS } from './constants'
+import { isNA, REGIONS, QUARTER_PILLS, REPORTING_YEAR } from './constants'
 import { eur, num } from './format'
 
 // A real, finite number (not the NA sentinel, not null/undefined).
@@ -75,9 +75,11 @@ export async function getBoardPack(filters = {}) {
   // to the thresholds.js placeholders if a row/value is absent — so a client target
   // edit propagates to the board pack, not just the KPI Tracker.
   const targetsByKey = await getKpiTargets()
+  // The thresholds.js placeholders are 2026 figures, so they only stand in for 2026; another
+  // year without a target shows none rather than last year's guess.
   const fyTgt = (key, fallback) => {
     const v = targetsByKey[key] ? targetsByKey[key].fy : null
-    return v == null ? fallback : Number(v)
+    return v == null ? (REPORTING_YEAR === 2026 ? fallback : null) : Number(v)
   }
   // Is this board target the CLIENT's or ours? Since the CWSI FY26 reforecast (Aug 2026)
   // most are the client's, and the board pack must stop captioning them as placeholders —
@@ -353,6 +355,9 @@ export async function getBoardPack(filters = {}) {
 
   return {
     meta: {
+      // The reporting year the pack covers (year picker). Saved packs are looked up by it.
+      year: REPORTING_YEAR,
+      fiscalYear: `FY${REPORTING_YEAR}`,
       regionLabel: regionLabel(filters.region),
       quarterLabel: quarterLabel(filters.quarter),
       prevQuarterLabel: prevQuarter ? quarterLabel(prevQuarter) : null,

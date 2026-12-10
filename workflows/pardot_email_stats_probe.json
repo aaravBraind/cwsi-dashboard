@@ -1,0 +1,267 @@
+{
+  "name": "pardot_email_stats_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Account Engagement (Pardot) \u2014 follow-up probe (OPEN_ITEMS B1a)\n\nThe first probe (`pardot_email_probe`) proved the API is **REACHABLE**. It returned\n`availableFields: [id, name, sentAt]` \u2014 but only because it *asked* for those three, so that told us\nnothing about the engagement counters. This probe answers the two questions left:\n\n**1. What fields does the email object actually expose?** AE v5 returns only `id` unless you name\nfields, and a single invalid name 400s the whole request \u2014 so we test **one candidate field per\nrequest** (`fields=id,<candidate>`) and report which ones AE accepts. Branch ends at\n**Summarize Fields**.\n\n**2. Where do the per-email counters live?** (sends / delivered / unique opens / unique clicks /\nunsubscribes). They are probably NOT on the email object. We try 5 candidate endpoints against one\nknown email id and report which return 200 + what keys they contain. Branch ends at\n**Summarize Stats**.\n\nSETUP \u2014 same credential as the green probe, **no client action needed**:\n1. Both HTTP nodes: Authentication = Predefined Credential Type \u2192 **Salesforce OAuth2 API** \u2192 pick the\n   same n8n Salesforce credential you used last time.\n2. **Config** node \u2192 paste the same `business_unit_id` (`0Uv\u2026`).\n   `test_email_id` is pre-filled with `84390732` (\"Save The Date: Connectivity Tour 2023\") from the\n   first probe's sample \u2014 change it if you'd rather test a 2026 send.\n\nRUN: Execute workflow \u2192 open **BOTH** Summarize nodes and paste both outputs back. Between them they\nfix the shape of the engagement table (C1) \u2014 `acceptedFields` becomes the ingestion's `fields=` list,\nand the winning stats endpoint becomes the second call per email.\n\nRead-only: every request is a GET. Nothing is written to Salesforce, AE or Supabase.",
+        "height": 560,
+        "width": 520
+      },
+      "id": "sticky-aestats-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -60
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-aestats-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        300,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            },
+            {
+              "id": "eid1",
+              "name": "test_email_id",
+              "value": "84390732",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-aestats-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        520,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Candidate field names for the AE v5 list-email object, one item per field.\n// AE v5 rejects the WHOLE request if any single field name is invalid, so we can't ask for them all\n// at once \u2014 each request asks for `id,<candidate>` and a 200 means the field exists.\n// Groups: identity//content fields we expect, plus counter-shaped names to test whether engagement\n// stats sit on the object itself (question 2's cheap first answer).\nconst candidates = [\n  // identity + scheduling\n  'name', 'subject', 'campaignId', 'createdAt', 'createdById', 'updatedAt', 'updatedById',\n  'sentAt', 'isSent', 'isPaused', 'operationalEmail', 'isOperational', 'clientType', 'emailTemplateId',\n  'folderId', 'trackerDomainId', 'isOneToOne',\n  // (`isOperational` is what the existing `pardot_email_ingestion` scaffold already requests \u2014\n  //  this probe confirms whether that name is actually valid before the ingestion runs)\n  // content (heavy \u2014 we only check existence, the ingestion won't pull these)\n  'textMessage', 'htmlMessage', 'senderOptions', 'replyToOptions',\n  // counter-shaped candidates \u2014 are the engagement stats on the object?\n  'sentCount', 'deliveredCount', 'openCount', 'uniqueOpenCount', 'clickCount',\n  'uniqueClickCount', 'optOutCount', 'unsubscribeCount', 'bounceCount', 'hardBouncedCount',\n  'softBouncedCount', 'spamComplaintCount', 'stats', 'emailStats',\n  // deliberate control \u2014 this field cannot exist, so it proves an invalid name really does fail.\n  // If this one comes back accepted, the probe is not discriminating and the result is meaningless.\n  'braind_control_field_does_not_exist',\n];\nreturn candidates.map((field) => ({ json: { field } }));"
+      },
+      "id": "code-fields-0001",
+      "name": "Build Field Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/list-emails?limit=1&fields=id,{{ $json.field }}",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-fields-0001",
+      "name": "AE: Test Field",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        180
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "jsCode": "// One input item per candidate field (same order as Build Field Candidates, so we can pair them up\n// by index \u2014 pairedItem is unreliable once a node fans out). A 200 means AE accepts the field name.\nconst candidates = $('Build Field Candidates').all().map((i) => i.json.field);\nconst accepted = [], rejected = [], sampleValues = {};\n$input.all().forEach((item, idx) => {\n  const field = candidates[idx];\n  const r = item.json || {};\n  const status = r.statusCode;\n  const body = r.body || {};\n  if (status === 200) {\n    accepted.push(field);\n    const row = ((body.values || body.data || [])[0]) || {};\n    if (Object.prototype.hasOwnProperty.call(row, field)) {\n      // truncate \u2014 htmlMessage/textMessage would otherwise flood the output\n      const v = row[field];\n      sampleValues[field] = typeof v === 'string' && v.length > 120 ? v.slice(0, 120) + '\u2026' : v;\n    }\n  } else {\n    const err = (body.errors || body.message || body.code || `HTTP ${status}`);\n    rejected.push({ field, status, error: typeof err === 'string' ? err : JSON.stringify(err).slice(0, 200) });\n  }\n});\n// The control field must be rejected, otherwise every 'accepted' above is meaningless.\nconst controlName = 'braind_control_field_does_not_exist';\nconst controlAccepted = accepted.includes(controlName);\nconst counterFields = accepted.filter((f) => /count|stats/i.test(f));\nreturn [{ json: {\n  probe: 'AE v5 list-email object \u2014 which fields exist?',\n  valid: !controlAccepted,\n  warning: controlAccepted\n    ? 'CONTROL FAILED \u2014 a field that cannot exist was accepted, so this probe is not discriminating. Ignore acceptedFields and tell Aarav.'\n    : undefined,\n  acceptedFields: accepted.filter((f) => f !== controlName),\n  counterFieldsOnObject: counterFields,\n  verdict: counterFields.length\n    ? 'Engagement counters ARE on the email object \u2014 ingestion can be a single call per page.'\n    : 'No counters on the email object \u2192 the stats endpoint (other branch) is required.',\n  sampleValues,\n  rejected,\n} }];"
+      },
+      "id": "code-fieldsum-0001",
+      "name": "Summarize Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Candidate endpoints for the per-email engagement counters, one item per endpoint.\n// AE v5 keeps the email object and its analytics apart, and the legacy v4 stats call is the one\n// historically documented to return sends/delivered/opens/unique opens/clicks/unique clicks/opt-outs\n// /bounces \u2014 so we try both generations rather than guessing which this org exposes.\nconst id = $('Config').first().json.test_email_id;\nreturn [\n  { url: `https://pi.pardot.com/api/v5/objects/list-emails/${id}?fields=id,name,sentAt`, note: 'v5 single email object (baseline \u2014 proves the id resolves)' },\n  { url: `https://pi.pardot.com/api/email/version/4/do/stats/id/${id}?format=json`, note: 'v4 email stats (most likely source of the counters)' },\n  { url: `https://pi.pardot.com/api/email/version/4/do/read/id/${id}?format=json`, note: 'v4 email read (may embed stats)' },\n  { url: `https://pi.pardot.com/api/v5/objects/list-email-stats?listEmailId=${id}`, note: 'v5 stats collection, if this org has it' },\n  { url: `https://pi.pardot.com/api/v5/objects/emails/${id}`, note: 'v5 one-to-one email object (different object to list-email)' },\n].map((e) => ({ json: e }));"
+      },
+      "id": "code-stats-0001",
+      "name": "Build Stats Endpoints",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-stats-0001",
+      "name": "AE: Try Stats Endpoint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        960,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pair each response back to its endpoint by index (same reason as the fields branch) and report\n// which endpoints answered + what they returned, so we can pick the counter source for C1.\nconst planned = $('Build Stats Endpoints').all().map((i) => i.json);\n// BUG FIX (6 Aug): this regex originally matched `sentAt` \u2014 a TIMESTAMP \u2014 so the v5 single-object\n// endpoint was reported as `hasCounters: true` and named as the counterSource, when the real\n// source was the v4 do/stats endpoint further down the list. A counter must now be NUMERIC and\n// an endpoint needs at least two of them, so one stray date-ish key can't crown a loser.\nconst COUNTER_RE = /sent|deliver|open|click|unsub|opt_?out|bounce|spam|complaint|rate/i;\nconst DATEISH_RE = /at$|date|time|_at\\b/i;\n\nfunction findCounters(obj, path = '', out = {}, depth = 0) {\n  if (!obj || typeof obj !== 'object' || depth > 4) return out;\n  for (const [k, v] of Object.entries(obj)) {\n    const p = path ? `${path}.${k}` : k;\n    if (v !== null && typeof v === 'object') findCounters(v, p, out, depth + 1);\n    else if (COUNTER_RE.test(k) && !DATEISH_RE.test(k) && Number.isFinite(Number(v))) out[p] = v;\n  }\n  return out;\n}\n\nconst results = $input.all().map((item, idx) => {\n  const plan = planned[idx] || {};\n  const r = item.json || {};\n  const status = r.statusCode;\n  const body = r.body || {};\n  if (status !== 200) {\n    const err = body.errors || body.message || body.code || body;\n    return { endpoint: plan.url, note: plan.note, status, ok: false,\n             error: (typeof err === 'string' ? err : JSON.stringify(err)).slice(0, 300) };\n  }\n  const counters = findCounters(body);\n  return { endpoint: plan.url, note: plan.note, status, ok: true,\n           topLevelKeys: Object.keys(body).slice(0, 40),\n           counterFieldsFound: counters,\n           hasCounters: Object.keys(counters).length >= 2 };\n});\n\nconst winners = results.filter((r) => r.ok && r.hasCounters);\nreturn [{ json: {\n  probe: 'Where do the per-email engagement counters live?',\n  test_email_id: $('Config').first().json.test_email_id,\n  counterSource: winners.length ? winners[0].endpoint : null,\n  verdict: winners.length\n    ? `FOUND \u2014 ${winners.length} endpoint(s) return counters. Use the first for the C1 ingestion.`\n    : 'NOT FOUND on any of the 5 candidates. Read the per-endpoint errors: 404 = wrong path (try another AE API version), 403 = the scope covers v5 objects but not this endpoint, 200-with-no-counters = right endpoint, wrong field names.',\n  results,\n} }];"
+      },
+      "id": "code-statsum-0001",
+      "name": "Summarize Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        460
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Build Field Candidates",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Stats Endpoints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Field Candidates": {
+      "main": [
+        [
+          {
+            "node": "AE: Test Field",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Test Field": {
+      "main": [
+        [
+          {
+            "node": "Summarize Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Stats Endpoints": {
+      "main": [
+        [
+          {
+            "node": "AE: Try Stats Endpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Try Stats Endpoint": {
+      "main": [
+        [
+          {
+            "node": "Summarize Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

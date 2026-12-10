@@ -8,7 +8,8 @@ import { useSortable, SortTh } from '../SortableTable'
 import EditableName from '../EditableName'
 import RegionSelect from '../RegionSelect'
 import CurrentVsOngoing from '../CurrentVsOngoing'
-import { EMAIL_FAMILY_FACT_KEYS } from '../../data/pinnedCampaigns'
+import { EMAIL_FAMILY_FACT_KEYS, EMAIL_LIST_YEAR } from '../../data/pinnedCampaigns'
+import { REPORTING_YEAR } from '../../data/constants'
 
 // Email page — two halves:
 //   1. COMMERCIAL funnel for Margot's whitepaper-download + Salesforce-workflow
@@ -28,11 +29,12 @@ export default function Email() {
       <div className="page-head">
         <div>
           <div className="page-title">Email</div>
-          <div className="page-sub">Whitepaper &amp; workflow campaigns · commercial funnel + per-email engagement · FY2026</div>
+          <div className="page-sub">Whitepaper &amp; workflow campaigns · commercial funnel + per-email engagement · FY{REPORTING_YEAR}</div>
         </div>
         <QuarterPills />
       </div>
 
+      {REPORTING_YEAR === EMAIL_LIST_YEAR && (
       <div className="callout" style={{ marginBottom: 18 }}>
         <div className="callout-icn">
           <svg className="icon icon-lg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
@@ -50,10 +52,14 @@ export default function Email() {
           by name, so whitepaper figures contain <strong>only whitepaper emails</strong> — no webinar promotions.
         </div>
       </div>
+      )}
 
       {q.isLoading && <Loading label="Loading email campaigns…" />}
       {q.isError && <ErrorState error={q.error} />}
-      {q.data && !q.data.hasData && (
+      {q.data && q.data.noList && (
+        <EmptyState message={`No email campaigns chosen for ${REPORTING_YEAR} yet. This page lists the campaigns CWSI names for the year; the 2026 list was four campaigns. Send the ${REPORTING_YEAR} list and it will appear here.`} />
+      )}
+      {q.data && !q.data.hasData && !q.data.noList && (
         <EmptyState message="No activity for these email campaigns in this region / quarter yet." />
       )}
       {q.data && q.data.hasData && <Body data={q.data} ov={ov} />}
@@ -273,7 +279,7 @@ function Body({ data, ov }) {
         <div className="panel-head">
           <div className="left">
             <div className="panel-title">Commercial Funnel</div>
-            <div className="panel-sub">MQLs → SQLs → Created Opportunities → Opportunity Value → Closed-Won · across the {matchedCount} named campaigns · each campaign's full-2026 contribution</div>
+            <div className="panel-sub">MQLs → SQLs → Created Opportunities → Opportunity Value → Closed-Won · across the {matchedCount} named campaigns · each campaign's full-{REPORTING_YEAR} contribution</div>
           </div>
           <span className="chip blue">{matchedCount} campaigns</span>
         </div>
@@ -298,7 +304,7 @@ function Body({ data, ov }) {
         <div className="panel-head">
           <div className="left">
             <div className="panel-title">Campaign Performance</div>
-            <div className="panel-sub">The four named campaigns · full-2026 contribution each · names editable (click the pencil)</div>
+            <div className="panel-sub">The four named campaigns · full-{REPORTING_YEAR} contribution each · names editable (click the pencil)</div>
           </div>
           <span className="chip blue">{matchedCount} campaign{matchedCount === 1 ? '' : 's'}</span>
         </div>
@@ -307,7 +313,7 @@ function Body({ data, ov }) {
             generated it. The quarter pill still chooses WHICH campaigns are listed. */}
         <div className="panel-body" style={{ paddingBottom: 0 }}>
           <p className="panel-note" style={{ margin: 0, fontSize: 12, opacity: 0.75 }}>
-            Each row is the campaign's <strong>full 2026 contribution</strong>, so it ties to the campaign in
+            Each row is the campaign's <strong>full {REPORTING_YEAR} contribution</strong>, so it ties to the campaign in
             Salesforce — an opportunity created in an earlier quarter still counts towards the campaign that generated
             it. The quarter pill chooses <em>which</em> campaigns are listed. <strong>Created Opportunities</strong> = every
             opportunity created off the campaign; <strong>Qualified</strong> = those at a genuine stage and still open

@@ -17,7 +17,7 @@ import { getBoardPack } from './boardPack'
 import { getLatestBoardPack } from './boardPackClient'
 import { download, assembleKpiRegister, assemblePipeline } from './exporters'
 import { brand } from './brandKit'
-import { REGIONS } from './constants'
+import { REGIONS, REPORTING_YEAR, targetsBasis } from './constants'
 import { scopeLabel, periodOf, achievement, fmtTarget } from './kpiRegister'
 import { eur, num, isNA } from './format'
 
@@ -28,7 +28,7 @@ const regionLabelOf = (region) => (REGIONS.find((r) => r.key === region || r.cod
 
 // Per-report filename stem (the prompt itself is built by the report-specific builder).
 const FILE = { board: 'BoardPack', kpi: 'KPI_Register', pipeline: 'Pipeline' }
-const scopeStr = (filters) => `${regionLabelOf(filters.region)} · ${scopeLabel(filters.quarter)} · FY2026`
+const scopeStr = (filters) => `${regionLabelOf(filters.region)} · ${scopeLabel(filters.quarter)} · FY${REPORTING_YEAR}`
 
 // n8n "Respond to Webhook" may return the object directly, wrapped in an array, or
 // under a `json` key — unwrap defensively (same handling as the other clients).
@@ -64,7 +64,7 @@ const mdTable = (head, rows) =>
 // the deck can never disagree with the dashboard. Empty sections are omitted.
 export function buildBoardPackPrompt(pack, generated) {
   const meta = pack.meta || {}
-  const scope = `${meta.regionLabel || 'All Regions'} · ${meta.quarterLabel || 'YTD'} · FY2026`
+  const scope = `${meta.regionLabel || 'All Regions'} · ${meta.quarterLabel || 'YTD'} · FY${REPORTING_YEAR}`
   const cards = []
 
   // Cover
@@ -84,8 +84,8 @@ export function buildBoardPackPrompt(pack, generated) {
   ])
   cards.push(
     `## Top-line KPIs\n> ${pack.meta?.provisionalTargets
-      ? 'Targets are the CWSI FY26 quarterly reforecast where one was supplied; any metric without one shows a BrainD placeholder. Actuals are live and trace-to-data verified.'
-      : 'Targets are the CWSI FY26 quarterly reforecast. Actuals are live and trace-to-data verified.'}\n\n${mdTable(
+      ? `Targets are the ${targetsBasis()} where one was supplied; any metric without one shows a BrainD placeholder. Actuals are live and trace-to-data verified.`
+      : `Targets are the ${targetsBasis()}. Actuals are live and trace-to-data verified.`}\n\n${mdTable(
       ['#', 'Metric', 'Actual', 'Target', '% of FY', 'QoQ', 'Status'],
       kpiRows,
     )}`,
@@ -195,8 +195,8 @@ export function buildKpiRegisterPrompt({ rows, targets, period, scope }, filters
     (r) => r.t !== 'cat' && targets?.[r.key]?.[period_] != null && targets[r.key].source !== 'client',
   )
   const caption = anyProvisional
-    ? 'Targets are the CWSI FY26 quarterly reforecast where one was supplied; the rest are BrainD placeholders. Actuals are live and trace-to-data verified.'
-    : 'Targets are the CWSI FY26 quarterly reforecast. Actuals are live and trace-to-data verified.'
+    ? `Targets are the ${targetsBasis()} where one was supplied; the rest are BrainD placeholders. Actuals are live and trace-to-data verified.`
+    : `Targets are the ${targetsBasis()}. Actuals are live and trace-to-data verified.`
   let cat = null
   let acc = []
   const flush = () => {

@@ -1,0 +1,119 @@
+{
+  "name": "campaign_owned_earned_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Discover the Owned / Earned Campaign field (EV4)\n\nMargot's admin added Owned/Earned. This probe finds exactly HOW it's stored so we build the\ningestion against the right field (a wrong field name breaks the SOQL).\n\nRUN: Execute workflow → open *Summarize*:\n- `verdict: CUSTOM FIELD(S)` + `owned_earned_fields[].api_name` → send me those API names.\n- `verdict: STORED AS Campaign.Type VALUES` → send me the values (e.g. 'Owned Event').\n- `NOT FOUND YET` → populate it in Salesforce first, then re-run.\n\nThen we build `campaign_class_ingestion.json` + a campaign_class table and wire Events to it\n(replacing the interim Cybersec-Europe/Henley name rule). Uses the same SF credential as salesforce_ingestion.",
+        "height": 340,
+        "width": 470
+      },
+      "id": "sticky-oe-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        -150
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-oe-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT QualifiedApiName, Label, DataType FROM FieldDefinition WHERE EntityDefinition.QualifiedApiName = 'Campaign' AND (Label LIKE '%Owned%' OR Label LIKE '%Earned%')"
+      },
+      "id": "sf-SF: Campaign Fields",
+      "name": "SF: Campaign Fields",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        400,
+        220
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT Type FROM Campaign"
+      },
+      "id": "sf-SF: Campaign Types",
+      "name": "SF: Campaign Types",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        640,
+        220
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Discovers how Owned/Earned is stored on Campaign so we can build the ingestion against the\n// real field. Checks BOTH: (a) custom fields on Campaign whose label mentions Owned/Earned, and\n// (b) Campaign.Type picklist values that mention Owned/Earned.\nconst fields = $('SF: Campaign Fields').all().map((i) => i.json);\nconst types = [...new Set($('SF: Campaign Types').all().map((i) => i.json.Type).filter(Boolean))];\nconst typeMatches = types.filter((t) => /owned|earned/i.test(String(t)));\nconst fieldList = fields.map((f) => ({ api_name: f.QualifiedApiName, label: f.Label, data_type: f.DataType }));\nlet verdict;\nif (fieldList.length) verdict = 'CUSTOM FIELD(S) — use these api_name(s) in the ingestion SOQL';\nelse if (typeMatches.length) verdict = 'STORED AS Campaign.Type VALUES — ' + typeMatches.join(', ');\nelse verdict = 'NOT FOUND YET — populate the field/values in Salesforce, then re-run';\nreturn [{ json: { verdict, owned_earned_fields: fieldList, campaign_type_values_matching: typeMatches, all_campaign_types: types } }];"
+      },
+      "id": "code-oe-0001",
+      "name": "Summarize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        220
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "SF: Campaign Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Campaign Fields": {
+      "main": [
+        [
+          {
+            "node": "SF: Campaign Types",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Campaign Types": {
+      "main": [
+        [
+          {
+            "node": "Summarize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

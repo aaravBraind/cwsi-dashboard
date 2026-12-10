@@ -3,6 +3,7 @@ import QuarterPills from '../QuarterPills'
 import { Loading, ErrorState, EmptyState } from '../States'
 import { useBoardPack, useGenerateBoardPack, useSavedBoardPack, useUnassignedOpps } from '../../hooks/useDashboardData'
 import { useFilters } from '../../filters/FilterContext'
+import { REPORTING_YEAR, targetsBasis } from '../../data/constants'
 import { I } from '../icons'
 import Explain from '../Explain'
 import CurrentVsOngoing from '../CurrentVsOngoing'
@@ -47,7 +48,7 @@ export default function Board() {
       <div className="page-head">
         <div>
           <div className="page-title">Board <span className="accent">Pack</span></div>
-          <div className="page-sub">AI insights · every figure checked against the source data · FY2026</div>
+          <div className="page-sub">AI insights · every figure checked against the source data · FY{REPORTING_YEAR}</div>
         </div>
         <QuarterPills />
       </div>
@@ -72,7 +73,7 @@ function Body({ pack, gen, saved }) {
           <div className="callout-icn"><svg className="icon icon-lg" viewBox="0 0 24 24">{I.info}</svg></div>
           <div className="callout-body">
             <strong>Some targets are still provisional.</strong> Actuals are live from the source data. Targets
-            come from the CWSI FY26 quarterly reforecast where one was supplied; any metric without one still
+            come from the {targetsBasis()} where one was supplied; any metric without one still
             shows a BrainD placeholder, marked as such. The narrative never invents a number.
           </div>
         </div>
@@ -80,7 +81,7 @@ function Body({ pack, gen, saved }) {
         <div className="callout" style={{ marginTop: 4 }}>
           <div className="callout-icn"><svg className="icon icon-lg" viewBox="0 0 24 24">{I.info}</svg></div>
           <div className="callout-body">
-            <strong>Targets are the CWSI FY26 quarterly reforecast.</strong> Actuals are live from the source
+            <strong>Targets are the {targetsBasis()}.</strong> Actuals are live from the source
             data and every figure is traced back to it. The narrative never invents a number.
           </div>
         </div>

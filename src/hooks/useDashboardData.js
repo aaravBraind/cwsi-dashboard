@@ -29,6 +29,7 @@ import {
   getEmailEngagement,
   getMarketingSpend,
   getOutreach,
+  getLemlist,
   getOutreachAttributedMeetings,
   getOutreachRunVsOngoing,
   getLinkedInPage,
@@ -265,6 +266,15 @@ export function useMarketingSpend() {
 // Outreach engagement snapshot — region (global) + pillar scoped. Pillar is
 // passed in as PAGE-LOCAL state (not the global filter) because pillar_name is
 // null across v_fact_enriched, so a global pillar would empty the other pages.
+// lemlist (outbound email from Dec 2026) — its own source, never summed with Outreach.
+export function useLemlist() {
+  const { filters } = useFilters()
+  return useQuery({
+    queryKey: ['lemlist', filters.region, filters.quarter],
+    queryFn: () => getLemlist({ region: filters.region, quarter: filters.quarter }),
+  })
+}
+
 export function useOutreach(workstream = null, marketingOnly = true) {
   const { filters } = useFilters()
   return useQuery({
@@ -413,7 +423,7 @@ export function useSavedBoardPack() {
 }
 
 // Generate the AI narrative + recommendations. mutate(figureSet) POSTs the
-// computed figures to the n8n→Claude webhook, then validates every returned
+// computed figures to the n8n→OpenAI webhook, then validates every returned
 // number against the figure set (trace-to-data). Manual trigger — exec generation
 // is never automatic on page load.
 export function useGenerateBoardPack() {

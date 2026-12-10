@@ -1,0 +1,479 @@
+{
+  "name": "pardot_automation_email_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AE automation-email probe (read-only)\n\nWhy: the E7 and E3/E5 email *workflows* are automated (Engagement Studio) sends. The email-engagement feed only reads LIST emails (`list-emails` + v4 `do/stats`), so these workflows have no opens/clicks/unsubscribes on the dashboard (Margot, 23 Sep, 7 comments).\n\nThis probe asks Account Engagement where those emails and their statistics live. It WRITES NOTHING. Run it manually once and send the output of **Verdict**.\n\nProbes: campaigns (to bridge Salesforce campaign → AE campaign id) · email templates · Engagement Studio programs · individual emails · visitor activities (email sent/open/click events) · v4 stats on one automated email.",
+        "height": 420,
+        "width": 520
+      },
+      "id": "0ab0de67-e66f-498a-8e7f-3eac27d49edb",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "ba943c9d-40ad-45e8-982e-2563c0f3067a",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv3z000000k9cQCAQ",
+              "type": "string"
+            },
+            {
+              "id": "sf1",
+              "name": "sf_campaign_ids",
+              "value": "701Tm00000az9RSIAY,701Tm00000dllI0IAI",
+              "type": "string"
+            },
+            {
+              "id": "sn1",
+              "name": "since",
+              "value": "2026-06-01T00:00:00+00:00",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f6813342-6dba-4334-8801-f2dcb9a0f4b9",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/campaigns?fields=id,name,salesforceId&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "b6b589a7-2e27-444e-a56e-9d9cd6bc6e70",
+      "name": "P1 Campaigns",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/email-templates?fields=id,name,campaignId,isAutoResponderEmail,isDripEmail,isListEmail,isOneToOneEmail&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "a0c312ea-25f3-4104-94b8-6b6a75bb6c00",
+      "name": "P2 Email templates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/engagement-studio-programs?fields=id,name,status,createdAt&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "22d53ecf-c65e-4bfb-a729-ae3f55fb9ffc",
+      "name": "P3 Engagement programs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/emails?fields=id,name,campaignId,emailTemplateId,sentAt&orderBy=sentAt%20desc&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "f5e28b95-ff70-47a8-a473-f032f621677a",
+      "name": "P4 Emails",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/visitor-activities?fields=id,type,typeName,campaignId,emailId,emailTemplateId,createdAt&orderBy=createdAt%20desc&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "25109841-4da0-436e-a8e7-78bbfe467c32",
+      "name": "P5 Visitor activities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Summarise what each endpoint returned, focused on the two workflow campaigns.\nconst cfg = $('Config').first().json;\nconst SF = String(cfg.sf_campaign_ids).split(',').map((s) => s.trim());\nconst probe = (name) => {\n  const r = $(name).first().json || {};\n  const body = r.body || {};\n  const values = body.values || body.data || [];\n  return { status: r.statusCode, error: r.statusCode === 200 ? null : JSON.stringify(body).slice(0, 300), values, more: !!body.nextPageToken };\n};\nconst p1 = probe('P1 Campaigns'), p2 = probe('P2 Email templates'), p3 = probe('P3 Engagement programs'),\n      p4 = probe('P4 Emails'), p5 = probe('P5 Visitor activities');\n// Salesforce campaign → AE campaign id (the AE campaign carries salesforceId).\nconst aeCampaigns = p1.values.filter((c) => SF.includes(String(c.salesforceId || '').slice(0, 18)) || SF.some((s) => String(c.salesforceId || '').startsWith(s.slice(0, 15))));\nconst aeIds = new Set(aeCampaigns.map((c) => c.id));\nconst templates = p2.values.filter((t) => aeIds.has(t.campaignId));\nconst emails = p4.values.filter((e) => aeIds.has(e.campaignId));\nconst acts = p5.values.filter((a) => aeIds.has(a.campaignId));\nconst byType = {};\nfor (const a of acts) byType[a.typeName || a.type] = (byType[a.typeName || a.type] || 0) + 1;\nconst candidate = emails[0] || null;\nreturn [{ json: {\n  campaigns: { status: p1.status, error: p1.error, total: p1.values.length, matched: aeCampaigns },\n  emailTemplates: { status: p2.status, error: p2.error, total: p2.values.length, forWorkflows: templates.slice(0, 20) },\n  engagementPrograms: { status: p3.status, error: p3.error, total: p3.values.length, names: p3.values.map((p) => `${p.id} · ${p.name} · ${p.status}`).slice(0, 40) },\n  emails: { status: p4.status, error: p4.error, total: p4.values.length, truncated: p4.more, forWorkflows: emails.length, sample: emails.slice(0, 5) },\n  visitorActivities: { status: p5.status, error: p5.error, total: p5.values.length, truncated: p5.more, forWorkflows: acts.length, byType },\n  candidate_email_id: candidate ? candidate.id : null,\n} }];\n"
+      },
+      "id": "0fc74bd7-8701-4549-be6a-7b84448045f5",
+      "name": "Summarise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/email/version/4/do/stats/id/{{ $json.candidate_email_id || 0 }}?format=json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "94b19c3b-d1d1-4eb1-a951-22fef2555891",
+      "name": "P6 v4 stats on one automated email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final verdict: the Summarise output plus whether per-email v4 stats work for an automated email.\nconst s = $('Summarise').first().json;\nconst r = $input.first().json || {};\nreturn [{ json: { ...s, v4_stats_on_automated_email: s.candidate_email_id\n  ? { status: r.statusCode, body: JSON.stringify(r.body || {}).slice(0, 600) }\n  : 'no automated email found for the workflow campaigns in P4' } }];\n"
+      },
+      "id": "0f251fc7-4f50-4104-bc75-61e8303167ae",
+      "name": "Verdict",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "P1 Campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "P1 Campaigns": {
+      "main": [
+        [
+          {
+            "node": "P2 Email templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "P2 Email templates": {
+      "main": [
+        [
+          {
+            "node": "P3 Engagement programs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "P3 Engagement programs": {
+      "main": [
+        [
+          {
+            "node": "P4 Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "P4 Emails": {
+      "main": [
+        [
+          {
+            "node": "P5 Visitor activities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "P5 Visitor activities": {
+      "main": [
+        [
+          {
+            "node": "Summarise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarise": {
+      "main": [
+        [
+          {
+            "node": "P6 v4 stats on one automated email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "P6 v4 stats on one automated email": {
+      "main": [
+        [
+          {
+            "node": "Verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

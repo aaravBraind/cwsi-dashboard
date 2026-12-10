@@ -1,0 +1,292 @@
+{
+  "name": "pardot_list_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AE Segmentation Lists probe (OPEN_ITEMS B3 \u2014 event attendance)\n\nThe AE UI shows ~530 segmentation lists, including the **event attendee / non-attendee lists** the Events page has been waiting on since June (B3 \u2014 previously believed to need a manual export from Margot, because they are not reachable through the Outreach API). If AE's list + list-membership endpoints work, attendance by region becomes ingestable with NO client action.\n\nThree questions, answered serially:\n1. **Can we list the lists?** v5 `/objects/lists`, one page at limit=1000 (~530 exist). Reports the total and the subset whose names match the attendee/non-attendee pattern.\n2. **Can we read a list's members?** v5 `/objects/list-memberships` filtered to one attendee list found in step 1.\n3. **Can we resolve a member to a person?** v5 `/objects/prospects/{id}` for the first member \u2014 email/name is what joins attendance to Salesforce contacts/leads.\n\nSETUP: the usual \u2014 Salesforce OAuth2 credential on all three HTTP nodes, `business_unit_id` in Config.\n\nRUN: Execute \u2192 paste back **Summarize Lists** and **Summarize Membership**.\nRead-only: every request is a GET. All calls single-page (AE's nextPageToken cannot be followed by n8n \u2014 it must travel alone).",
+        "height": 560,
+        "width": 540
+      },
+      "id": "sticky-lst-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-lst-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-lst-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/lists?fields=id,name&limit=1000",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-lst-lists",
+      "name": "AE: List Lists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "notes": "Minimal field set (id,name) on purpose \u2014 one invalid field 400s the whole request, and reachability is the question here. Extra fields (isDynamic etc.) can be probed later if needed.",
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which lists exist, and are the event attendee/non-attendee lists among them?\nconst r = $input.first().json;\nconst status = r.statusCode;\nconst body = r.body || {};\nif (status !== 200) {\n  throw new Error(`lists endpoint failed: HTTP ${status} \u2014 ` + JSON.stringify(body).slice(0, 300));\n}\nconst lists = body.values || body.data || [];\n// The naming convention from the AE UI: \"<region> - Attendees|Non-Attendees - <event name>\".\nconst ATT_RE = /\\battendees\\b/i;                 // matches Attendees AND Non-Attendees\nconst attendance = lists.filter((l) => ATT_RE.test(l.name || ''));\n// Also worth knowing: download/registration lists (\"2026 - Downloads - ...\") for whitepaper M2.\nconst downloads = lists.filter((l) => /download/i.test(l.name || ''));\n\nif (attendance.length === 0) {\n  console.log('No list name matched the attendee pattern \u2014 memberships will be tested on the first list instead.');\n}\n// Pick the NEWEST attendance list, not the first: AE returns lists oldest-first, and the first\n// run picked a 2023 list whose test prospect had been deleted since (404 code 109) \u2014 which proved\n// nothing about live records. AE ids increment, so max id \u2248 newest (the Jun-2026 Agent 365 lists).\nconst newestFirst = [...attendance].sort((a, b) => Number(b.id) - Number(a.id));\nconst pick = newestFirst[0] || lists[lists.length - 1];\nif (!pick) throw new Error('The lists endpoint returned 200 but zero lists.');\n\nreturn [{ json: {\n  probe: 'AE segmentation lists',\n  reachable: true,\n  totalLists: lists.length,\n  truncated: body.nextPageToken ? 'YES \u2014 more than 1000 lists; single page fetched (token cannot be followed)' : 'no',\n  attendanceLists: attendance.length,\n  attendanceSample: attendance.slice(0, 12).map((l) => ({ id: l.id, name: l.name })),\n  downloadLists: downloads.length,\n  downloadSample: downloads.slice(0, 5).map((l) => ({ id: l.id, name: l.name })),\n  pickedForMembershipTest: { id: pick.id, name: pick.name },\n} }];"
+      },
+      "id": "code-lst-sum",
+      "name": "Summarize Lists",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/list-memberships?fields=id,listId,prospectId,createdAt&listId={{ $json.pickedForMembershipTest.id }}&limit=5",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-lst-members",
+      "name": "AE: List Memberships",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        1140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Membership result \u2192 pick one prospectId so the next call proves we can resolve a person.\nconst picked = $('Summarize Lists').first().json.pickedForMembershipTest;\nconst r = $input.first().json;\nconst body = r.body || {};\nconst rows = (body.values || body.data || []);\nreturn [{ json: {\n  membershipStatus: r.statusCode,\n  membershipError: r.statusCode === 200 ? null : JSON.stringify(body).slice(0, 300),\n  list: picked,\n  membersReturned: rows.length,\n  memberSample: rows.slice(0, 3),\n  firstProspectId: rows[0] ? rows[0].prospectId : null,\n} }];"
+      },
+      "id": "code-lst-pickpr",
+      "name": "Pick Prospect",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/prospects/{{ $json.firstProspectId || 0 }}?fields=id,email,firstName,lastName",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-lst-prospect",
+      "name": "AE: Get Prospect",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        1580,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final verdict across all three calls. Email is the field that matters: it is how attendance\n// joins to Salesforce contacts/leads (the same email-match the Outreach feed already uses).\nconst m = $('Pick Prospect').first().json;\nconst r = $input.first().json;\nconst body = r.body || {};\nconst prospect = (m.firstProspectId && r.statusCode === 200) ? body : null;\nconst membershipOk = m.membershipStatus === 200 && m.membersReturned > 0;\nreturn [{ json: {\n  probe: 'Can AE segmentation-list membership be ingested?',\n  list: m.list,\n  membership: { status: m.membershipStatus, returned: m.membersReturned,\n                error: m.membershipError, sample: m.memberSample },\n  prospect: m.firstProspectId\n    ? { status: r.statusCode,\n        resolved: prospect ? { id: prospect.id, email: prospect.email,\n                               firstName: prospect.firstName, lastName: prospect.lastName } : null,\n        error: r.statusCode === 200 ? null : JSON.stringify(body).slice(0, 300) }\n    : 'skipped \u2014 no member to resolve',\n  verdict: membershipOk && prospect && prospect.email\n    ? 'GREEN \u2014 lists, memberships and prospect emails are all readable: event attendance (B3) is ingestable with no client action.'\n    : membershipOk\n      ? 'PARTIAL \u2014 memberships readable but the prospect lookup failed; see prospect.error.'\n      : 'BLOCKED at memberships \u2014 see membership.error (a 400 naming listId means the filter syntax differs; a 403 means the scope covers emails but not prospects/lists).',\n} }];"
+      },
+      "id": "code-lst-final",
+      "name": "Summarize Membership",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "AE: List Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List Lists": {
+      "main": [
+        [
+          {
+            "node": "Summarize Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Lists": {
+      "main": [
+        [
+          {
+            "node": "AE: List Memberships",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List Memberships": {
+      "main": [
+        [
+          {
+            "node": "Pick Prospect",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Prospect": {
+      "main": [
+        [
+          {
+            "node": "AE: Get Prospect",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Get Prospect": {
+      "main": [
+        [
+          {
+            "node": "Summarize Membership",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

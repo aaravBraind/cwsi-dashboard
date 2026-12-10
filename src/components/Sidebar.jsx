@@ -1,4 +1,5 @@
 import { I } from './icons'
+import { useFilters } from '../filters/FilterContext'
 import { useRaiseRequest, useSupportRequests } from './RaiseRequest'
 
 const NAV = [
@@ -14,7 +15,7 @@ const NAV = [
   { page: 'ch-search', label: 'Paid Search', icon: I.search },
   { page: 'ch-seo', label: 'Organic SEO', icon: I.globe },
   { page: 'ch-email', label: 'Email', icon: I.mail },
-  { page: 'ch-outreach', label: 'Outreach.io', icon: I.eye, badge: { kind: 'live', text: 'New' } },
+  { page: 'ch-outreach', label: 'Outbound Email', icon: I.eye, badge: { kind: 'live', text: 'New' } },
   { page: 'ch-events', label: 'Events', icon: I.calendar, badge: { kind: 'live', text: 'Live' } },
   { divider: true },
   { group: 'Reporting' },
@@ -28,6 +29,7 @@ const NAV = [
 export default function Sidebar({ active, onNavigate }) {
   const { openRaiseRequest } = useRaiseRequest()
   const { items } = useSupportRequests()
+  const { year } = useFilters().filters
   const openCount = items.filter((r) => r.status === 'open').length
   const badgeFor = (item) =>
     item.page === 'requests' ? (openCount ? { kind: 'num', text: String(openCount) } : null) : item.badge
@@ -45,7 +47,7 @@ export default function Sidebar({ active, onNavigate }) {
         <div className="logo-fallback" style={{ display: 'none' }}>
           CWSI<span>.</span>
         </div>
-        <div className="brand-tag">FY26</div>
+        <div className="brand-tag">FY{String(year).slice(2)}</div>
       </div>
 
       <nav className="nav">

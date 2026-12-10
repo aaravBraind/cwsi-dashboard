@@ -1,0 +1,194 @@
+{
+  "name": "salesforce_status_history_fx_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Salesforce probe (read-only), 25 Sep\n\n1. Is Lead **Status** history tracked? (needed to count an SQL only when the lead moved to SQL after responding to a campaign — Margot, 24 Sep)\n2. Are **dated exchange rates** enabled, and what euro figure does Salesforce itself show (`convertCurrency`) for the Protect Data and Agent 365 deals? (explains the €151,121 vs €167,859 difference)\n\nWRITES NOTHING. If the Salesforce credential differs from the live ingestion's, select that one on the four nodes. Send the **Verdict** output.",
+        "height": 320,
+        "width": 520
+      },
+      "id": "2c380883-2d40-4408-89c8-83585ec31bbd",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "2ce23757-d441-43a8-bfa1-b226953478b0",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT Id, LeadId, Field, OldValue, NewValue, CreatedDate FROM LeadHistory WHERE Field = 'Status' AND CreatedDate >= 2026-01-01T00:00:00Z LIMIT 200"
+      },
+      "id": "85054c29-597c-4e64-9129-45c2056bd21d",
+      "name": "S1 Lead status history",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT IsoCode, ConversionRate, StartDate, NextStartDate FROM DatedConversionRate WHERE IsoCode IN ('GBP','USD','EUR') ORDER BY StartDate DESC LIMIT 30"
+      },
+      "id": "09a44932-7847-4327-9413-df59ec17c65c",
+      "name": "S2 Dated conversion rates",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT IsoCode, ConversionRate, IsCorporate FROM CurrencyType"
+      },
+      "id": "26d08210-69f9-498e-97fa-da74f5e1e894",
+      "name": "S3 Currency types",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT Id, Name, Account.Name, Campaign.Name, CurrencyIsoCode, Amount, convertCurrency(Amount) AmountConv, Gross_Profit_Value__c, convertCurrency(Gross_Profit_Value__c) GpConv, CloseDate, StageName FROM Opportunity WHERE Campaign.Name LIKE '22.04.2026 - UK - Protect Data%' OR Campaign.Name LIKE '18.06.2026 - Innovating with Agent 365%'"
+      },
+      "id": "eab473e5-96ed-4403-b283-e547b766b92a",
+      "name": "S4 Deals converted",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One summary: is lead-status history tracked, are dated rates enabled, and what euro figure\n// Salesforce itself shows for the Protect Data and Agent 365 deals (convertCurrency).\nconst grab = (n) => { try { return $(n).all().map((i) => i.json); } catch (e) { return [{ error: String(e) }]; } };\nconst s1 = grab('S1 Lead status history'), s2 = grab('S2 Dated conversion rates'), s3 = grab('S3 Currency types'), s4 = grab('S4 Deals converted');\nconst err = (rows) => rows.find((r) => r.error) ? JSON.stringify(rows.find((r) => r.error).error).slice(0, 300) : null;\nconst real = (rows) => rows.filter((r) => !r.error && Object.keys(r).length > 0);\nreturn [{ json: {\n  lead_status_history: { error: err(s1), rows: real(s1).length, sample: real(s1).slice(0, 3) },\n  dated_rates: { error: err(s2), rows: real(s2).length, sample: real(s2).slice(0, 8) },\n  currency_types: { error: err(s3), rows: real(s3) },\n  deals: { error: err(s4), rows: real(s4).map((d) => ({ account: d.Account?.Name, campaign: d.Campaign?.Name, stage: d.StageName, currency: d.CurrencyIsoCode,\n    amount: d.Amount, amount_converted: d.AmountConv, gp: d.Gross_Profit_Value__c, gp_converted: d.GpConv, close: d.CloseDate })) },\n} }];\n"
+      },
+      "id": "16706fe9-89cc-4551-80f7-6fd5d6b8b38e",
+      "name": "Verdict",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "alwaysOutputData": true
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "S1 Lead status history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "S1 Lead status history": {
+      "main": [
+        [
+          {
+            "node": "S2 Dated conversion rates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "S2 Dated conversion rates": {
+      "main": [
+        [
+          {
+            "node": "S3 Currency types",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "S3 Currency types": {
+      "main": [
+        [
+          {
+            "node": "S4 Deals converted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "S4 Deals converted": {
+      "main": [
+        [
+          {
+            "node": "Verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

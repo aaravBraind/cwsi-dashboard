@@ -1,0 +1,140 @@
+{
+  "name": "pardot_list_audit_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## List-name audit \u2014 does ANY 2026 in-person event have a list under a different name?\n\nThe attendance ingestion proved no lists follow the strict `REGION - Attendees|Non-Attendees\n- Event` convention for a 2026 in-person event. This audit closes the remaining gap: a 2026\nlist named OUTSIDE the convention ('Attendees CyberSec Europe', 'Protect Data guest list',\n'checked in', \u2026) would have been invisible to that parse.\n\nOne API call, then a pure name-scan:\n1. Every list whose name mentions a known 2026 in-person event (Protect Data \u00b7 CyberSec \u00b7\n   Disclosure Day \u00b7 AI Tour \u00b7 Henley \u00b7 E7), regardless of shape.\n2. Every list with an attendance-ish word (attend / check-in / guest / rsvp / walk-in /\n   no-show) that the strict convention did NOT match \u2014 bucketed by list id, since AE ids\n   increment (~95k = 2025, ~116k = Jun 2026), so recent ones stand out.\n\nRead-only, single request. SETUP: the usual (Config BU id + Salesforce OAuth2 credential).\nRUN: Execute \u2192 paste back **Audit Names**.",
+        "height": 440,
+        "width": 540
+      },
+      "id": "sticky-aud-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -40
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-aud-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        260,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-aud-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/lists?fields=id,name&limit=1000",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-aud-lists",
+      "name": "AE: List Lists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        700,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Scan every list name two ways; report anything the strict attendance parse could have missed.\nconst body = ($input.first().json.body) || $input.first().json || {};\nif (body.nextPageToken) throw new Error('More than 1000 lists \u2014 audit would be partial.');\nconst lists = body.values || body.data || [];\n\n// 1) Known 2026 in-person events (from Salesforce campaigns + the campaign themes), any name shape.\nconst EVENTS_2026 = [\n  ['Protect Data',        /protect\\s*data/i],\n  ['CyberSec Europe',     /cyber\\s*sec/i],\n  ['Disclosure Day',      /disclosure|movies/i],\n  ['Microsoft AI Tour',   /ai\\s*tour/i],\n  ['Henley Regatta',      /henley|regatta/i],\n  ['Microsoft E7',        /\\bE7\\b/i],\n  ['Governing non-human identities', /non-?human/i],\n];\nconst eventHits = EVENTS_2026.map(([label, re]) => ({\n  event: label,\n  lists: lists.filter((l) => re.test(l.name || '')).map((l) => ({ id: l.id, name: l.name })),\n}));\n\n// 2) Attendance-ish words OUTSIDE the strict convention the ingestion parses.\nconst STRICT = /^\\s*([A-Za-z&\\/ ]+?)\\s*-\\s*(Non[-\\s]?Attendees?|Attendees?)\\s*-\\s*(.+?)\\s*$/i;\nconst ATTENDISH = /attend|check[-\\s]?in|guest|rsvp|walk[-\\s]?in|no[-\\s]?show|aanwezig/i; // incl. Dutch\nconst outsideConvention = lists\n  .filter((l) => ATTENDISH.test(l.name || '') && !STRICT.test(l.name || ''))\n  .map((l) => ({ id: l.id, name: l.name }))\n  .sort((a, b) => Number(b.id) - Number(a.id)); // newest first \u2014 AE ids increment\n\n// Rough age buckets from ids seen so far: ~14\u201333k \u2248 2023 \u00b7 ~83\u201399k \u2248 2025 \u00b7 \u2265100k \u2248 2026.\nconst recent = outsideConvention.filter((l) => Number(l.id) >= 100000);\n\nreturn [{ json: {\n  probe: 'Could a 2026 in-person attendance list exist under a different name?',\n  totalLists: lists.length,\n  eventNameHits: eventHits, // per known 2026 in-person event: every list mentioning it, any shape\n  attendishOutsideConvention: {\n    count: outsideConvention.length,\n    likely2026_byId: recent,          // the ones that matter \u2014 recent ids, non-convention names\n    all: outsideConvention.slice(0, 40),\n  },\n  howToRead: 'If eventNameHits shows empty lists for every 2026 event AND likely2026_byId is empty, ' +\n    'the \"no 2026 in-person lists exist\" conclusion is verified, not inferred. Any hit here is a list ' +\n    'the ingestion cannot see until it is renamed to the convention or the parser is extended.',\n} }];"
+      },
+      "id": "code-aud-scan",
+      "name": "Audit Names",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "AE: List Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List Lists": {
+      "main": [
+        [
+          {
+            "node": "Audit Names",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

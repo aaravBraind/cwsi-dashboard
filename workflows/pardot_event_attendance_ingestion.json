@@ -1,0 +1,310 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Event attendance from AE segmentation lists → fact_event_attendance (C12)\n\nFills the in-person **registrations + attendance by region** view on the Events page — the\nitem that waited on a manual export from Margot until the 10 Aug probe proved the lists are\nAPI-readable (530 lists; memberships + prospects resolve).\n\nHOW IT COUNTS: only lists matching the 2026 naming convention\n`REGION - Attendees|Non-Attendees - Event` are used (the ~2023 history is inconsistently\nnamed and out of the 2026-only scope). Per event × region:\n  registered = attendee-list members + non-attendee-list members (everyone who signed up)\n  attended   = attendee-list members\nCounts only — no prospect fan-out needed, so the run is a handful of requests.\n\n⚠️ WEBINARS ARE DELIBERATELY EXCLUDED (event name containing 'webinar'). Webinar attendance\nalready comes from GoToWebinar (`fact_event_daily`), and the Events summary ADDS this\ntable's attendees to the GoToWebinar figure — ingesting webinar lists here would\ndouble-count the programme total. Excluded lists are logged each run; if we ever want\nwebinar attendance BY REGION (which GoToWebinar can't give), that's a deliberate follow-up\nwith a source switch, not a silent addition.\n\nSAFETY RAILS: single-page fetches only (AE's nextPageToken cannot be combined with other\nparams, so it can't be followed from n8n) with loud throws on truncation; a broken\nattendee/non-attendee pair drops the whole event × region rather than writing a wrong\ncount; unknown region prefixes map to UNASSIGNED and are logged; upsert on the table's\n(event_name, region_code) primary key.\n\nSETUP: Config → `0Uv…` Business Unit ID · both AE nodes → Salesforce OAuth2 credential ·\nUpsert → CWSI Postgres credential. Run manually first; the daily 05:00 trigger takes over\nonce trusted.",
+        "height": 640,
+        "width": 560
+      },
+      "id": "17c8cec4-0efe-40ea-8b58-336272486b32",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        784,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 5
+            }
+          ]
+        }
+      },
+      "id": "5bb6a3f8-3983-41c8-8fe5-5238ca678c57",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        1360,
+        368
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "88cc919f-960a-40b1-885a-0adae4a611f1",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        1360,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv3z000000k9cQCAQ",
+              "type": "string"
+            },
+            {
+              "id": "ex1",
+              "name": "exclude_events",
+              "value": "From Strategy to Security; A Practical Guide to Securing AI",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "8f9521d0-3fd2-42b6-8d5e-60de05517ca9",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1568,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/lists?fields=id,name&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "a4dcf4fd-f4d6-4e79-aaf4-b5a2a64d6aac",
+      "name": "AE: List Lists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        1792,
+        464
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pick the attendance lists that follow the 2026 convention and parse them.\n// `REGION - Attendees - Event` / `REGION - Non-Attendees - Event` (the AE UI shows exactly this\n// for the 2026 events). The older history (\"Blaud Workplace Webinar Attendees\", \"CWSI Attendees\n// Data Compliance Webinar\", …) doesn't match the two-dash shape, which is precisely what keeps a\n// decade of inconsistent naming out of a 2026-only table.\n// YEAR TYPOS (25 Sep 2026): list names are typed by hand; \"16.09.206\" was meant as 2026 and was\n// being filtered out as \"not 2026\". Two digits → 20xx; a three-digit \"20x\" → 202x.\nconst fixYear = (y) => (y.length === 2 ? '20' + y : (y.length === 3 && y.startsWith('20') ? '202' + y.slice(2) : y));\nconst body = ($input.first().json.body) || $input.first().json || {};\nif (body.nextPageToken) {\n  throw new Error('AE has more than 1000 segmentation lists — the catalogue would be partial. Needs a token-following loop (token must be sent alone).');\n}\nconst lists = body.values || body.data || [];\nif (lists.length === 0) throw new Error('AE returned 0 lists — check Business Unit ID / scope / AE user.');\n\n// Region prefixes map onto dim_region codes (UKI / NL / BeLux). Case-insensitive; a prefix we\n// don't recognise still ingests (as UNASSIGNED) but is logged — silent drops hide real events.\n// Prefixes actually seen on the lists (first run, 11 Aug): BE / IRL / NL / UK (+ 'Uk').\n// UK and IRL both FOLD into the warehouse's UKI region, BE into BeLux — the rollup below\n// sums after mapping, so the fold is safe by construction.\nconst REGION_MAP = {\n  uki: 'UKI', uk: 'UKI', irl: 'UKI', ie: 'UKI', ireland: 'UKI', 'uk&i': 'UKI', ukandi: 'UKI',\n  nl: 'NL', netherlands: 'NL',\n  belux: 'BeLux', blx: 'BeLux', be: 'BeLux', belgium: 'BeLux', lux: 'BeLux', luxembourg: 'BeLux',\n};\n// Event-level exclusions from Config — events whose lists match the naming convention but do\n// not belong in a 2026 IN-PERSON table, verified against their Salesforce campaign on 11 Aug:\n//   • \"From Strategy to Security…\" — SF Type = Webinar (on-demand, so GoToWebinar doesn't\n//     carry it either; candidate for the webinar section later, never for this table)\n//   • \"A Practical Guide to Securing AI\" — SF OwnedEvent dated 22-23 OCT 2025, outside the\n//     client-fixed 2026-only reporting scope\n// Substring match, case-insensitive, semicolon-separated in Config.exclude_events.\nconst EXCLUDES = String($('Config').first().json.exclude_events || '')\n  .split(';').map((s) => s.trim().toLowerCase()).filter(Boolean);\n// Three naming shapes exist in the account (audit probe, 11 Aug):\n//   C: \"DD.MM.YYYY - REGION - Attendees - Event\"  (2026 webinars use this — region-split)\n//   B: \"DD.MM.YYYY - Attendees - Event\"           (2026 IN-PERSON events use this — no region!)\n//   A: \"REGION - Attendees - Event\"               (the Jun-2026 webinar batch)\n// Most specific first. B/C carry the event date, which gives a real 2026 filter — that is what\n// keeps the 22.10.2025 \"Practical Guide\" lists out without any name knowledge.\nconst RE_C = /^\\s*\\d{2}\\.\\d{2}\\.(\\d{2,4})\\s*-\\s*([A-Za-z&\\/ ]+?)\\s*-\\s*(Non[-\\s]?Attendees?|Attendees?)\\s*-\\s*(.+?)\\s*$/i;\nconst RE_B = /^\\s*\\d{2}\\.\\d{2}\\.(\\d{2,4})\\s*-\\s*(Non[-\\s]?Attendees?|Attendees?)\\s*-\\s*(.+?)\\s*$/i;\nconst RE_A = /^\\s*([A-Za-z&\\/ ]+?)\\s*-\\s*(Non[-\\s]?Attendees?|Attendees?)\\s*-\\s*(.+?)\\s*$/i;\n\nconst matched = [], webinars = [], unknownRegions = [], outOfYear = [];\nfor (const l of lists) {\n  const name = l.name || '';\n  // Webinar lists are EXCLUDED first, whatever their shape: webinar attendance already comes\n  // from GoToWebinar and the Events summary adds this table on top — ingesting them would\n  // double-count. /webina/ not /webinar/: AE truncates long names mid-word (\"…Ecosystem Webina\").\n  if (/webina/i.test(name)) { webinars.push(name); continue; }\n\n  let rawRegion = null, attToken = null, event = null, year = null;\n  let m;\n  // B BEFORE C — deliberately. C's region group would otherwise split \"Non-Attendees\" on its\n  // own hyphen into region=\"Non\" + token=\"Attendees\", silently flipping a non-attendees list\n  // into an attendees one (caught by the pattern unit test on the real Protect Data name).\n  // Trying B first is safe: a genuine region name can never match B's attendee-token slot.\n  if ((m = RE_B.exec(name))) { year = m[1]; attToken = m[2]; event = m[3]; }\n  else if ((m = RE_C.exec(name))) { year = m[1]; rawRegion = m[2].trim(); attToken = m[3]; event = m[4]; }\n  else if ((m = RE_A.exec(name))) { rawRegion = m[1].trim(); attToken = m[2]; event = m[3]; }\n  else continue;\n\n  const attended = !/^non/i.test(attToken);\n  // Strip a trailing (possibly truncated) \"Webinar\" so a cut name still groups with its partner.\n  event = event.trim().replace(/\\s+webinar?$/i, '');\n  if (/webina/i.test(event)) { webinars.push(name); continue; }\n  // Config-level event exclusions — event level, so one odd list can't orphan its partner.\n  if (EXCLUDES.some((x) => event.toLowerCase().includes(x))) { webinars.push(name + ' [config-excluded]'); continue; }\n  // Date-carrying names get a REAL year filter (\"22.10.2025 - …\" drops itself; two-digit years\n  // normalised). Shape-A names carry no date — they pass here and the exclusion list covers them.\n  if (year) {\n    const y = fixYear(year);\n    if (y !== '2026') { outOfYear.push(name); continue; }\n  }\n  const region = rawRegion ? (REGION_MAP[rawRegion.toLowerCase().replace(/\\s+/g, '')] || null) : null;\n  if (rawRegion && !region) unknownRegions.push(rawRegion);\n  // Date-prefixed IN-PERSON lists carry no region at all (the event is single-venue) — they land\n  // as UNASSIGNED, which the Events page shows under \"All Regions\". Stated, not guessed.\n  // EVENT DATE (23 Sep 2026): the DD.MM.YYYY prefix IS the event date, and the table had no\n  // date at all, so attendance showed in every quarter. Shape-A names carry none → null (the\n  // dashboard then counts that event only in the year-to-date view, never in a wrong quarter).\n  const dm = /^\\s*(\\d{2})\\.(\\d{2})\\.(\\d{2,4})/.exec(name);\n  const event_date = dm ? `${fixYear(dm[3])}-${dm[2]}-${dm[1]}` : null;\n  matched.push({ list_id: l.id, list_name: name, region_code: region || 'UNASSIGNED', attended, event_name: event, event_date });\n}\n\nconsole.log(`Lists: ${lists.length} total · ${matched.length} in-person attendance lists matched · ` +\n            `${webinars.length} webinar/excluded · ${outOfYear.length} outside 2026 ` + JSON.stringify(outOfYear) +\n            ` · excluded sample: ` + JSON.stringify(webinars.slice(0, 10)) +\n            (unknownRegions.length ? ` · UNKNOWN region prefixes → UNASSIGNED: ${JSON.stringify([...new Set(unknownRegions)])}` : ''));\n\nif (matched.length === 0) {\n  // KNOWN state as of 11 Aug 2026: AE holds NO attendance lists for any 2026 in-person event —\n  // the only convention-shaped lists belong to an on-demand webinar and an Oct-2025 event, both\n  // excluded above. So an empty result is expected, not an error: end the run quietly (the daily\n  // trigger keeps checking; the moment CWSI creates 2026 in-person lists they flow in unaided).\n  console.log('No in-scope in-person attendance lists this run — ending without writing. ' +\n              'Excluded/webinar lists this run: ' + JSON.stringify(webinars));\n  return [];\n}\n// TRUNCATED NAMES (25 Sep 2026): Account Engagement cuts list names at 100 characters, so one half\n// of a pair can end \"…in the Public Sect\" while its partner ends \"…in the Public Sector\". Grouping\n// is by event name, so the pair split and the event was dropped as incomplete. A name that is a\n// prefix of another list's name for the same date and region is the same event — use the longer one.\nfor (const m of matched) {\n  const longer = matched.find((o) => o !== m && o.region_code === m.region_code && o.event_date === m.event_date &&\n    o.event_name.length > m.event_name.length && o.event_name.toLowerCase().startsWith(m.event_name.toLowerCase()));\n  if (longer) m.event_name = longer.event_name;\n}\nreturn matched.map((json) => ({ json }));"
+      },
+      "id": "6ed60fe4-255a-4fca-8941-f3a5b4e7a0a7",
+      "name": "Parse Attendance Lists",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2016,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/list-memberships?fields=id&listId={{ $json.list_id }}&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "9b0a8958-8ca0-4abe-9b52-1bf6e5a52b64",
+      "name": "AE: Count Members",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "position": [
+        2240,
+        464
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      },
+      "notes": "One call per attendance list, throttled (AE 429s on concurrent requests). Counts = rows returned; a leftover nextPageToken on a list means >1000 members and the whole event×region is dropped loudly rather than under-counted."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pair responses to lists BY INDEX (pairedItem is unreliable after fan-out), count members,\n// then roll up to the table grain: one row per event × region.\nconst listsIn = $('Parse Attendance Lists').all().map((i) => i.json);\nconst responses = $input.all();\nif (listsIn.length === 0 || listsIn.every((l) => !l || !l.list_id)) {\n  // Parse ended quietly with nothing in scope (see its note) — mirror that here.\n  console.log('Nothing to build — no in-scope lists this run.');\n  return [];\n}\n\nconst counted = [], failed = [];\nresponses.forEach((item, idx) => {\n  const meta = listsIn[idx];\n  if (!meta) return;\n  const r = item.json || {};\n  const body = r.body || {};\n  if (r.statusCode !== 200) {\n    failed.push({ ...meta, status: r.statusCode, error: JSON.stringify(body.errors || body).slice(0, 160) });\n    return;\n  }\n  if (body.nextPageToken) {\n    failed.push({ ...meta, status: 200, error: 'list has >1000 members — count would be partial' });\n    return;\n  }\n  counted.push({ ...meta, members: (body.values || body.data || []).length });\n});\n\n// A failed list poisons its event × region: registered = attendees + non-attendees, so writing\n// the surviving half would publish a wrong count that looks fine. Drop the whole group, loudly.\nconst poisoned = new Set(failed.map((f) => `${f.event_name}\\u0000${f.region_code}`));\nif (failed.length) {\n  console.log(`FAILED ${failed.length} list(s) — their event×region rows are NOT written: ` +\n              JSON.stringify(failed.map((f) => ({ list: f.list_name, error: f.error }))));\n}\n\nconst groups = new Map();\nfor (const c of counted) {\n  const key = `${c.event_name}\\u0000${c.region_code}`;\n  if (poisoned.has(key)) continue;\n  if (!groups.has(key)) groups.set(key, { event_name: c.event_name, region_code: c.region_code, event_date: null, attended: 0, registered: 0, hasAtt: false, hasNon: false, lists: [] });\n  const g = groups.get(key);\n  if (!g.event_date && c.event_date) g.event_date = c.event_date; // either list of the pair may carry the date\n  g.registered += c.members;\n  if (c.attended) { g.attended += c.members; g.hasAtt = true; } else { g.hasNon = true; }\n  g.lists.push(c.list_name);\n}\n\n// A group is only publishable with BOTH halves of the pair: attendees-only reads as 100%\n// turnout (flattering and wrong — \"CWSI @ The Movies\" has exactly this today: an Attendees\n// list and no Non-Attendees partner), non-attendees-only reads as 0%. Skip + log instead.\nconst allGroups = [...groups.values()];\nconst incomplete = allGroups.filter((g) => !(g.hasAtt && g.hasNon));\nif (incomplete.length) {\n  console.log(`INCOMPLETE pairs skipped (need both an Attendees and a Non-Attendees list): ` +\n              JSON.stringify(incomplete.map((g) => `${g.event_name} · ${g.region_code} · has: ${g.lists.join(' | ')}`)));\n}\nconst rows = allGroups.filter((g) => g.hasAtt && g.hasNon).map(({ hasAtt, hasNon, ...g }) => g);\nif (rows.length === 0) {\n  console.log('No complete event×region pairs this run — nothing written.');\n  return [];\n}\nconsole.log(`Writing ${rows.length} event×region rows from ${counted.length} lists: ` +\n            JSON.stringify(rows.map((r) => `${r.event_name} · ${r.region_code} · ${r.attended}/${r.registered}`)));\nreturn rows.map(({ lists, ...json }) => ({ json }));"
+      },
+      "id": "0fb2b4ce-52cb-4e96-816a-50d67431c380",
+      "name": "Build Attendance Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2448,
+        464
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fact_event_attendance (event_name, region_code, registered, attended, event_date, loaded_at)\nVALUES ($1, $2, $3, $4, $5::date, now())\nON CONFLICT (event_name, region_code) DO UPDATE SET\n  registered = EXCLUDED.registered,\n  attended = EXCLUDED.attended,\n  -- never overwrite a known date (backfilled, or from an earlier run) with NULL\n  event_date = COALESCE(EXCLUDED.event_date, fact_event_attendance.event_date),\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.event_name, $json.region_code, $json.registered, $json.attended, $json.event_date] }}"
+        }
+      },
+      "id": "de8c1da2-f8ec-4f05-b7f0-aa3ce5cc2e06",
+      "name": "Upsert fact_event_attendance",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2672,
+        464
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "AE: List Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List Lists": {
+      "main": [
+        [
+          {
+            "node": "Parse Attendance Lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Attendance Lists": {
+      "main": [
+        [
+          {
+            "node": "AE: Count Members",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Count Members": {
+      "main": [
+        [
+          {
+            "node": "Build Attendance Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Attendance Rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_event_attendance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a95cb778eae0663b4dfe0798e4303eb96d7283a0fa7c7bd7d64566afea813e43"
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "name": "outreach_opportunities_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Outreach — opportunities.read probe\n\nPurpose: confirm the Outreach OAuth credential (\"Outreach Sequence\") has the **opportunities.read** scope, and inspect the /opportunities payload before building an ingest.\n\nRun: click **Execute workflow**, then open the *Summarize* node output:\n- `scope_opportunities_read: GRANTED` + a sample of opportunities → good to build the ingest.\n- `NOT GRANTED (403)` → add `opportunities.read` to the Outreach OAuth app's scopes and re-authorise the credential, then re-run.\n\nAuth reuses the same OAuth2 credential as outreach_ingestion (id GyVW4j5ZbEKjDTRQ).",
+        "height": 300,
+        "width": 460
+      },
+      "id": "sticky-oppprobe-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -140,
+        -120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-oppprobe-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/opportunities?count=true&page[size]=50",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "http-oppprobe-0001",
+      "name": "Outreach: Get Opportunities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        420,
+        200
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reports whether the Outreach OAuth token has the `opportunities.read` scope, and shows a\n// sample of the /opportunities payload so we can see the fields available for a future ingest.\n// The HTTP node is set to neverError + fullResponse, so we always get {statusCode, body} here.\nconst r = $input.first().json;\nconst status = r.statusCode;\nconst body = r.body || r;\nif (status && status >= 400) {\n  return [{ json: {\n    ok: false,\n    scope_opportunities_read: status === 403 ? 'NOT GRANTED (403) — add opportunities.read to the Outreach OAuth app + re-consent' : `HTTP ${status}`,\n    status,\n    error: (body && body.errors) || body,\n  } }];\n}\nconst data = (body && body.data) || [];\nconst total = (body && body.meta && body.meta.count != null) ? body.meta.count : null;\nconst attributeKeys = data[0] ? Object.keys(data[0].attributes || {}) : [];\nconst sample = data.slice(0, 3).map((o) => ({\n  id: o.id,\n  name: o.attributes && o.attributes.name,\n  amount: o.attributes && o.attributes.amount,\n  stage: o.attributes && (o.attributes.stageName || o.attributes.stage),\n  probability: o.attributes && o.attributes.probability,\n  createdAt: o.attributes && o.attributes.createdAt,\n  relationships: Object.keys((o.relationships) || {}),\n}));\nreturn [{ json: { ok: true, scope_opportunities_read: 'GRANTED', returned: data.length, total, attributeKeys, sample } }];"
+      },
+      "id": "code-oppprobe-0001",
+      "name": "Summarize opportunities.read",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Get Opportunities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Get Opportunities": {
+      "main": [
+        [
+          {
+            "node": "Summarize opportunities.read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

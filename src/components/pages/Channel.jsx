@@ -6,6 +6,7 @@ import { gbp, eur, num, pct, isNA } from '../../data/format'
 import Explain from '../Explain'
 import EditableName from '../EditableName'
 import CurrentVsOngoing from '../CurrentVsOngoing'
+import { REPORTING_YEAR } from '../../data/constants'
 
 const rateStr = (v) => (isNA(v) || v == null ? 'n/a' : `${(v * 100).toFixed(1)}%`)
 
@@ -32,10 +33,10 @@ export default function Channel({ channel }) {
           <div className="page-title">{title}</div>
           <div className="page-sub">
             {isLinkedIn
-              ? 'LinkedIn delivery snapshot (GBP) + Salesforce-attributed funnel · FY2026'
+              ? `LinkedIn delivery snapshot (GBP) + Salesforce-attributed funnel · FY${REPORTING_YEAR}`
               : isEmail
-                ? 'Email engagement snapshot + Salesforce-attributed funnel · FY2026'
-                : 'Channel totals + per-campaign drill-down · live from Salesforce · FY2026'}
+                ? `Email engagement snapshot + Salesforce-attributed funnel · FY${REPORTING_YEAR}`
+                : `Channel totals + per-campaign drill-down · live from Salesforce · FY${REPORTING_YEAR}`}
           </div>
         </div>
         <QuarterPills />
@@ -89,6 +90,10 @@ function LinkedInSnapshot() {
   if (s.isError) return <ErrorState error={s.error} />
   // W11 — a quarter with no LinkedIn campaigns says so explicitly (all 2026 campaigns ran
   // in Q2, so Q1 and Q3 must read empty, not repeat the same lifetime figures).
+  if (s.data?.noYearData)
+    return (
+      <EmptyState message={`No LinkedIn campaign figures loaded for ${REPORTING_YEAR} yet. They come from the LinkedIn Ads export, which is added once the year's campaigns run. (Salesforce-attributed outcomes below are live as normal.)`} />
+    )
   if (s.data?.outOfQuarter)
     return (
       <EmptyState message="No LinkedIn campaigns ran in this quarter — all 2026 LinkedIn campaigns ran in Q2. Switch to Q2 or YTD to see them. (Salesforce-attributed outcomes below stay date-filtered as normal.)" />
@@ -332,9 +337,9 @@ function Body({ data, isLinkedIn, isEmail }) {
           <strong>A note on campaign names &amp; the year in them.</strong> Some Salesforce campaigns are
           named after the year they launched (e.g. <em>“2024 …”</em>, <em>“2023 …”</em>) but are long-running
           and still active. <strong>The year in the name is just a label, not the period of the data.</strong>{' '}
-          Every figure in this table is the campaign’s <strong>real 2026 activity only</strong> (Q1–Q4 2026,
-          the current reporting window) — any earlier-year activity for the same campaign is excluded by the
-          2026 scope. So a campaign named “2024 …” can correctly show 2026 numbers here.
+          Every figure in this table is the campaign’s <strong>real {REPORTING_YEAR} activity only</strong> (Q1–Q4 {REPORTING_YEAR},
+          the selected reporting year) — any other year’s activity for the same campaign is excluded by the
+          {REPORTING_YEAR} scope. So a campaign named “2024 …” can correctly show {REPORTING_YEAR} numbers here.
         </div>
       </div>
 
@@ -452,7 +457,7 @@ function EmailEngagementSnapshot() {
   if (s.isError) return <ErrorState error={s.error} />
   if (!s.data || !s.data.hasData)
     return (
-      <EmptyState message="No 2026 email-send data in Salesforce for this scope. Email send counts are only recorded on older (pre-2026) campaigns, which are excluded from this 2026 view; no 2026 email campaign has a send count recorded." />
+      <EmptyState message={`No ${REPORTING_YEAR} email-send data in Salesforce for this scope. Email send counts are only recorded on older (pre-2026) campaigns, which are excluded from this ${REPORTING_YEAR} view; no ${REPORTING_YEAR} email campaign has a send count recorded.`} />
     )
 
   const { totals, campaigns, snapshotDate } = s.data

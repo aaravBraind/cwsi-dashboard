@@ -1,9 +1,10 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { QueryCache, MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryCache, MutationCache, QueryClient, QueryClientProvider, hashKey } from '@tanstack/react-query'
 import { initSentry, onQueryError, onMutationError, SentryErrorBoundary } from './lib/sentry'
 import { AuthProvider } from './auth/AuthContext'
 import { FilterProvider } from './filters/FilterContext'
+import { REPORTING_YEAR } from './data/constants'
 import App from './App'
 import './styles.css'
 
@@ -14,7 +15,17 @@ const queryClient = new QueryClient({
   // Every failed data load / save is reported once (after React Query's own retries).
   queryCache: new QueryCache({ onError: onQueryError }),
   mutationCache: new MutationCache({ onError: onMutationError }),
-  defaultOptions: { queries: { refetchOnWindowFocus: false, staleTime: 60_000 } },
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+      staleTime: 60_000,
+      // Every cached result belongs to ONE reporting year. Most hooks key on region and
+      // quarter only, so the selected year (a live binding, set by FilterContext before
+      // the page renders) is folded into every key here — switching year can then never
+      // serve the other year's figures from the cache.
+      queryKeyHashFn: (queryKey) => hashKey([REPORTING_YEAR, ...queryKey]),
+    },
+  },
 })
 
 // Shown instead of a blank page if a page crashes while rendering.

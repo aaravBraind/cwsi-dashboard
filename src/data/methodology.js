@@ -117,7 +117,7 @@ export const METHODOLOGY = {
   //    marketing email platform behind Salesforce (fact_ae_email / v_ae_email).
   emailEngagement: {
     label: 'Email engagement — where these figures come from',
-    what: 'Real per-email results — how many were delivered, opened and clicked, and who unsubscribed — for every marketing email sent in 2026.',
+    what: 'Real per-email results — how many were delivered, opened and clicked, and who unsubscribed — for every marketing email sent in the selected year.',
     source: 'Read directly from your marketing email platform (the system behind the Engagement History on your Salesforce records). Each email is linked back to its Salesforce campaign, so engagement sits alongside the leads and pipeline the same campaign produced.',
     calc: 'Counters are lifetime totals per email — an email sent in March keeps gaining opens afterwards — so figures are “to date” as of the refresh date shown, and the quarter selector groups emails by their send date.',
     caveat: 'Not split by region: one send typically goes to several regions’ mailing lists at once, so a regional split would be a guess rather than a measurement. Scheduled emails that haven’t gone out yet are excluded so they can’t drag the rates down.',
@@ -149,7 +149,7 @@ export const METHODOLOGY = {
   //    campaignRows() in queries.js and docs/CAMPAIGN_ATTRIBUTION.md.
   campaignWindow: {
     label: 'Why a campaign shows its full-year figures',
-    what: 'On a per-campaign table, each row is that campaign’s whole-2026 contribution — not only the part that happened inside the selected quarter.',
+    what: 'On a per-campaign table, each row is that campaign’s whole-year contribution (the selected year) — not only the part that happened inside the selected quarter.',
     source: 'Salesforce opportunities and campaign responses attributed to the campaign.',
     calc: 'Results are dated by the deal — an open opportunity by the day it was created, a won one by the day it closed. A single campaign’s opportunities therefore land in different quarters, so slicing a campaign’s own row by the quarter pill would split the campaign in half and make it look smaller than it does in Salesforce. Instead the row totals the campaign’s whole 2026, and the quarter pill decides WHICH campaigns are listed (a campaign has to have contributed something in the selected period to appear).',
     caveat:

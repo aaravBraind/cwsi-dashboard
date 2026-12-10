@@ -14,7 +14,7 @@ import Channel from './components/pages/Channel'
 import Seo from './components/pages/Seo'
 import Email from './components/pages/Email'
 import Events from './components/pages/Events'
-import Outreach from './components/pages/Outreach'
+import OutboundEmail from './components/pages/OutboundEmail'
 import Board from './components/pages/Board'
 import Salesforce from './components/pages/Salesforce'
 import Export from './components/pages/Export'
@@ -26,13 +26,13 @@ import { channelByPage } from './data/constants'
 
 export default function App() {
   const { session, loading } = useAuth()
-  const { filters, setRegion, setQuarter } = useFilters()
+  const { filters, setYear, setRegion, setQuarter } = useFilters()
   // The page comes from the address bar (/?page=…), so a reload or a link from a
   // ticket in Slack opens the same view, filters included (FilterContext reads
-  // region and quarter the same way). Read before the auth gate, so a link
+  // year, region and quarter the same way). Read before the auth gate, so a link
   // survives signing in.
   const [active, setActive] = useState(() => parseLocation(window.location.search).page || DEFAULT_PAGE)
-  const location = { page: active, region: filters.region, quarter: filters.quarter }
+  const location = { page: active, year: filters.year, region: filters.region, quarter: filters.quarter }
   const path = buildPath(location)
 
   // Keep the address bar in step without adding history entries.
@@ -44,12 +44,13 @@ export default function App() {
   const openLocation = useCallback(
     (to) => {
       const loc = parseLocation(to)
+      if (loc.year) setYear(loc.year) // before the quarter: a year switch may move the quarter
       if (loc.region) setRegion(loc.region)
       if (loc.quarter) setQuarter(loc.quarter)
       setActive(loc.page || DEFAULT_PAGE)
       window.scrollTo(0, 0)
     },
-    [setRegion, setQuarter],
+    [setYear, setRegion, setQuarter],
   )
 
   // Auth gate: resolve the stored session first, then either the login screen
@@ -65,7 +66,7 @@ export default function App() {
       case 'budget': return <Budget />
       case 'pipeline': return <Pipeline />
       case 'campaigns': return <Campaigns />
-      case 'ch-outreach': return <Outreach />
+      case 'ch-outreach': return <OutboundEmail />
       case 'ch-seo': return <Seo />
       case 'ch-email': return <Email />
       case 'ch-events': return <Events />

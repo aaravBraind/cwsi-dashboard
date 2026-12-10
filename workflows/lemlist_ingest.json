@@ -1,0 +1,461 @@
+{
+  "name": "lemlist_ingest -> lemlist tables (dashboard)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## lemlist → dashboard (daily 06:00)\nReplaces the Outreach.io feeds from Dec 2026. Outreach history stays in its own tables; lemlist writes ONLY to `lemlist_campaign`, `fact_lemlist_campaign_daily`, `fact_lemlist_step_daily`, `lemlist_lead`.\n\nCredential: **lemlist CWSI - dashboard** (the dashboard's own key, separate rate limit). READ-ONLY: GET calls + the stats batch POST (it only reads). Never add leads/start campaigns from here.\n\nOnly campaigns named `CWSI …`. Stats: lifetime + each of the last 8 days. Opens/clicks are 0 by design (tracking off). No region split yet (names carry language, not region).",
+        "height": 330,
+        "width": 620
+      },
+      "id": "ef979080-3155-442c-9bf1-bfa8a4287629",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "id": "a36c81dc-f24a-40b7-a01e-6965a7d92ab0",
+      "name": "Schedule: Daily 06:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.lemlist.com/api/campaigns?version=v2&limit=100&page=1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "lemlistApi",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "dec1e82a-cd7e-4eaf-a4f6-56d9af53c306",
+      "name": "lemlist: List Campaigns",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        240,
+        520
+      ],
+      "credentials": {
+        "lemlistApi": {
+          "id": "aadVintz6aRpB0st",
+          "name": "lemlist CWSI - dashboard"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only CWSI's real campaigns (skips staff drafts/tests such as \"Margot's campaign (1)\").\n// Builds one stats request for lifetime totals + one per day for the last 8 days (UTC),\n// so late replies/bounces land on the right day each run.\nconst body = $input.first().json;\nif ((body.pagination?.totalPage ?? 1) > 1) throw new Error('lemlist returned more than 100 campaigns: add paging to \"lemlist: List Campaigns\"');\nconst camps = (body.campaigns || []).filter(c => /^CWSI /i.test(c.name || ''));\nif (!camps.length) return [];\nif (camps.length > 100) throw new Error('More than 100 CWSI campaigns: split the stats batch');\nconst ids = camps.map(c => c._id);\nconst meta = camps.map(c => ({ id: c._id, name: c.name, status: c.status, createdAt: c.createdAt }));\nconst now = new Date();\nconst earliest = camps.map(c => c.createdAt).filter(Boolean).sort()[0] || now.toISOString();\nconst out = [{ kind: 'lifetime', day: null, body: { campaignIds: ids, startDate: earliest, endDate: now.toISOString() } }];\nfor (let i = 7; i >= 0; i--) {\n  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));\n  const day = d.toISOString().slice(0, 10);\n  out.push({ kind: 'day', day, body: { campaignIds: ids, startDate: `${day}T00:00:00.000Z`, endDate: `${day}T23:59:59.999Z` } });\n}\nreturn out.map(r => ({ json: { ...r, campaigns: meta } }));"
+      },
+      "id": "4e1e42bc-6129-481c-a951-5479f84fa809",
+      "name": "Pick CWSI Campaigns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.lemlist.com/api/v2/campaigns/stats/batch",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "lemlistApi",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "id": "b67c5a77-db60-40ca-882f-1810122a95e1",
+      "name": "lemlist: Campaign Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        720,
+        440
+      ],
+      "credentials": {
+        "lemlistApi": {
+          "id": "aadVintz6aRpB0st",
+          "name": "lemlist CWSI - dashboard"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Stats → rows. Email numbers come from perChannel.email (top-level totals add LinkedIn etc.).\n// Lead counts (reached/replied…) are PEOPLE; emails_* are messages.\nconst reqs = $('Pick CWSI Campaigns').all();\nconst n = v => Number(v) || 0;\nconst daily = [], lifetime = {}, errors = [];\nconst stepMap = new Map();\n$input.all().forEach((item, i) => {\n  const req = reqs[item.pairedItem?.item ?? i].json;\n  const body = item.json || {};\n  (body.errors || []).forEach(e => errors.push(`${req.day || 'lifetime'} ${e.campaignId}: ${e.error}`));\n  for (const r of body.results || []) {\n    const em = (r.perChannel && r.perChannel.email) || {};\n    const row = {\n      campaign_id: r.campaignId,\n      leads: n(r.nbLeads), leads_launched: n(r.nbLeadsLaunched), leads_reached: n(r.nbLeadsReached),\n      leads_replied: n(r.nbLeadsAnswered), leads_interested: n(r.nbLeadsInterested), leads_unsubscribed: n(r.nbLeadsUnsubscribed),\n      emails_sent: n(em.sent), emails_delivered: n(em.delivered), emails_bounced: n(em.bounced),\n      emails_replied: n(em.replied), emails_opened: n(em.opened), emails_clicked: n(em.clicked),\n      meetings_booked: n(r.meetingBooked),\n    };\n    if (req.kind === 'lifetime') { lifetime[r.campaignId] = row; continue; }\n    daily.push({ activity_date: req.day, ...row });\n    for (const s of r.steps || []) {\n      const key = `${req.day}|${r.campaignId}|${n(s.index)}`;\n      const cur = stepMap.get(key) || { activity_date: req.day, campaign_id: r.campaignId, step_index: n(s.index), task_type: s.taskType || null,\n        sent: 0, delivered: 0, not_delivered: 0, opened: 0, clicked: 0, replied: 0, bounced: 0, unsubscribed: 0 };\n      cur.sent += n(s.sent); cur.delivered += n(s.delivered); cur.not_delivered += n(s.notDelivered);\n      cur.opened += n(s.opened); cur.clicked += n(s.clicked); cur.replied += n(s.replied);\n      cur.bounced += n(s.bounced); cur.unsubscribed += n(s.unsubscribed);\n      stepMap.set(key, cur);\n    }\n  }\n});\nif (errors.length) throw new Error('lemlist stats returned errors: ' + errors.join('; '));\nconst campaigns = reqs[0].json.campaigns.map(c => ({\n  campaign_id: c.id, campaign_name: c.name, status: c.status,\n  language: ((c.name || '').match(/-\\s*(EN|NL)\\s*$/i) || [])[1]?.toUpperCase() || null,\n  created_at: c.createdAt || null, ...(lifetime[c.id] || {}),\n}));\nreturn [{ json: { campaigns, daily, steps: [...stepMap.values()] } }];"
+      },
+      "id": "7ee79bf9-a64e-4b85-bae4-667d4b30272e",
+      "name": "Build lemlist Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO lemlist_campaign (campaign_id, campaign_name, status, language, created_at, leads, leads_launched, leads_reached, leads_replied, leads_interested, leads_unsubscribed, emails_sent, emails_delivered, emails_bounced, emails_replied, emails_opened, emails_clicked, meetings_booked, loaded_at)\nSELECT x.campaign_id, x.campaign_name, x.status, x.language, x.created_at, coalesce(x.leads,0), coalesce(x.leads_launched,0), coalesce(x.leads_reached,0), coalesce(x.leads_replied,0), coalesce(x.leads_interested,0), coalesce(x.leads_unsubscribed,0), coalesce(x.emails_sent,0), coalesce(x.emails_delivered,0), coalesce(x.emails_bounced,0), coalesce(x.emails_replied,0), coalesce(x.emails_opened,0), coalesce(x.emails_clicked,0), coalesce(x.meetings_booked,0), now()\nFROM jsonb_to_recordset($1::jsonb) AS x(campaign_id text, campaign_name text, status text, language text, created_at timestamptz, leads int, leads_launched int, leads_reached int, leads_replied int, leads_interested int, leads_unsubscribed int, emails_sent int, emails_delivered int, emails_bounced int, emails_replied int, emails_opened int, emails_clicked int, meetings_booked int)\nON CONFLICT (campaign_id) DO UPDATE SET campaign_name = EXCLUDED.campaign_name, status = EXCLUDED.status, language = EXCLUDED.language,\n  created_at = EXCLUDED.created_at, leads = EXCLUDED.leads, leads_launched = EXCLUDED.leads_launched, leads_reached = EXCLUDED.leads_reached, leads_replied = EXCLUDED.leads_replied, leads_interested = EXCLUDED.leads_interested, leads_unsubscribed = EXCLUDED.leads_unsubscribed, emails_sent = EXCLUDED.emails_sent, emails_delivered = EXCLUDED.emails_delivered, emails_bounced = EXCLUDED.emails_bounced, emails_replied = EXCLUDED.emails_replied, emails_opened = EXCLUDED.emails_opened, emails_clicked = EXCLUDED.emails_clicked, meetings_booked = EXCLUDED.meetings_booked, loaded_at = now();",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.campaigns)] }}"
+        }
+      },
+      "id": "d1b011bc-8002-4c84-ba78-c00fde58b7b6",
+      "name": "Upsert lemlist_campaign",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1200,
+        440
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fact_lemlist_campaign_daily (activity_date, campaign_id, leads_launched, leads_reached, leads_replied, leads_interested, leads_unsubscribed, emails_sent, emails_delivered, emails_bounced, emails_replied, emails_opened, emails_clicked, meetings_booked, loaded_at)\nSELECT x.activity_date, x.campaign_id, coalesce(x.leads_launched,0), coalesce(x.leads_reached,0), coalesce(x.leads_replied,0), coalesce(x.leads_interested,0), coalesce(x.leads_unsubscribed,0), coalesce(x.emails_sent,0), coalesce(x.emails_delivered,0), coalesce(x.emails_bounced,0), coalesce(x.emails_replied,0), coalesce(x.emails_opened,0), coalesce(x.emails_clicked,0), coalesce(x.meetings_booked,0), now()\nFROM jsonb_to_recordset($1::jsonb) AS x(activity_date date, campaign_id text, leads int, leads_launched int, leads_reached int, leads_replied int, leads_interested int, leads_unsubscribed int, emails_sent int, emails_delivered int, emails_bounced int, emails_replied int, emails_opened int, emails_clicked int, meetings_booked int)\nON CONFLICT (activity_date, campaign_id) DO UPDATE SET leads_launched = EXCLUDED.leads_launched, leads_reached = EXCLUDED.leads_reached, leads_replied = EXCLUDED.leads_replied, leads_interested = EXCLUDED.leads_interested, leads_unsubscribed = EXCLUDED.leads_unsubscribed, emails_sent = EXCLUDED.emails_sent, emails_delivered = EXCLUDED.emails_delivered, emails_bounced = EXCLUDED.emails_bounced, emails_replied = EXCLUDED.emails_replied, emails_opened = EXCLUDED.emails_opened, emails_clicked = EXCLUDED.emails_clicked, meetings_booked = EXCLUDED.meetings_booked, loaded_at = now();",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Build lemlist Rows').first().json.daily)] }}"
+        }
+      },
+      "id": "d5472e56-0556-48ef-b9bf-c8769cca57e3",
+      "name": "Upsert fact_lemlist_campaign_daily",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1440,
+        440
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fact_lemlist_step_daily (activity_date, campaign_id, step_index, task_type, sent, delivered, not_delivered, opened, clicked, replied, bounced, unsubscribed, loaded_at)\nSELECT x.activity_date, x.campaign_id, x.step_index, x.task_type, coalesce(x.sent,0), coalesce(x.delivered,0), coalesce(x.not_delivered,0), coalesce(x.opened,0), coalesce(x.clicked,0), coalesce(x.replied,0), coalesce(x.bounced,0), coalesce(x.unsubscribed,0), now()\nFROM jsonb_to_recordset($1::jsonb) AS x(activity_date date, campaign_id text, step_index int, task_type text, sent int, delivered int, not_delivered int, opened int, clicked int, replied int, bounced int, unsubscribed int)\nON CONFLICT (activity_date, campaign_id, step_index) DO UPDATE SET task_type = EXCLUDED.task_type, sent = EXCLUDED.sent, delivered = EXCLUDED.delivered, not_delivered = EXCLUDED.not_delivered, opened = EXCLUDED.opened, clicked = EXCLUDED.clicked, replied = EXCLUDED.replied, bounced = EXCLUDED.bounced, unsubscribed = EXCLUDED.unsubscribed, loaded_at = now();",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($('Build lemlist Rows').first().json.steps)] }}"
+        }
+      },
+      "id": "a8f5259e-6705-44be-92a7-c68661474601",
+      "name": "Upsert fact_lemlist_step_daily",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1680,
+        440
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO data_quality_log (source, run_date, rows_in, rows_written, issues, issue_pct)\nVALUES ('lemlist', CURRENT_DATE, $1, $2, 0, 0);",
+        "options": {
+          "queryReplacement": "={{ [$('Build lemlist Rows').first().json.daily.length, $('Build lemlist Rows').first().json.daily.length] }}"
+        }
+      },
+      "id": "c5b525ac-71f3-4ec3-adbc-e72ea1dadee7",
+      "name": "Write data_quality_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1920,
+        440
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per CWSI campaign for the lead export.\nconst camps = ($input.first().json.campaigns || []).filter(c => /^CWSI /i.test(c.name || ''));\nreturn camps.map(c => ({ json: { id: c._id, name: c.name } }));"
+      },
+      "id": "0c290e2a-2d7c-4f2c-ae01-0ba3b59da3eb",
+      "name": "Campaigns for Lead Export",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.lemlist.com/api/v2/campaigns/{{ $json.id }}/export/leads?state=all&format=json",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "lemlistApi",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "e6c888de-2d00-4c54-99a6-8799d2668700",
+      "name": "lemlist: Export Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        720,
+        680
+      ],
+      "credentials": {
+        "lemlistApi": {
+          "id": "aadVintz6aRpB0st",
+          "name": "lemlist CWSI - dashboard"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Who is in which campaign. Keeps only ids + state + Salesforce id + company domain:\n// no email address or name is stored.\nconst camps = $('Campaigns for Lead Export').all();\nconst leads = [];\n$input.all().forEach((item, i) => {\n  const camp = camps[item.pairedItem?.item ?? i]?.json;\n  const l = item.json || {};\n  if (!camp || !l.lemlistContactId) return;\n  leads.push({ campaign_id: camp.id, contact_id: l.lemlistContactId, last_state: l.lastState || null,\n    salesforce_id: l.salesforceId || null, company_domain: l.companyDomain || null });\n});\nconst seen = new Set();\nconst unique = leads.filter(r => { const k = r.campaign_id + '|' + r.contact_id; if (seen.has(k)) return false; seen.add(k); return true; });\nreturn [{ json: { leads: unique, campaign_ids: camps.map(c => c.json.id) } }];"
+      },
+      "id": "33085ea0-538e-4883-98f9-d7bcd5679518",
+      "name": "Map Leads (no emails)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "DELETE FROM lemlist_lead WHERE campaign_id IN (SELECT jsonb_array_elements_text($2::jsonb));\nINSERT INTO lemlist_lead (campaign_id, contact_id, last_state, salesforce_id, company_domain, loaded_at)\nSELECT x.campaign_id, x.contact_id, x.last_state, x.salesforce_id, x.company_domain, now()\nFROM jsonb_to_recordset($1::jsonb) AS x(campaign_id text, contact_id text, last_state text, salesforce_id text, company_domain text)\nON CONFLICT (campaign_id, contact_id) DO UPDATE SET last_state = EXCLUDED.last_state, salesforce_id = EXCLUDED.salesforce_id,\n  company_domain = EXCLUDED.company_domain, loaded_at = now();",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.leads), JSON.stringify($json.campaign_ids)] }}"
+        }
+      },
+      "id": "1828b809-5cb5-47c6-a81b-06a5c01748d4",
+      "name": "Replace lemlist_lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1200,
+        680
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Schedule: Daily 06:00": {
+      "main": [
+        [
+          {
+            "node": "lemlist: List Campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "lemlist: List Campaigns": {
+      "main": [
+        [
+          {
+            "node": "Pick CWSI Campaigns",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Campaigns for Lead Export",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick CWSI Campaigns": {
+      "main": [
+        [
+          {
+            "node": "lemlist: Campaign Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "lemlist: Campaign Stats": {
+      "main": [
+        [
+          {
+            "node": "Build lemlist Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build lemlist Rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert lemlist_campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert lemlist_campaign": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_lemlist_campaign_daily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert fact_lemlist_campaign_daily": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_lemlist_step_daily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert fact_lemlist_step_daily": {
+      "main": [
+        [
+          {
+            "node": "Write data_quality_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Campaigns for Lead Export": {
+      "main": [
+        [
+          {
+            "node": "lemlist: Export Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "lemlist: Export Leads": {
+      "main": [
+        [
+          {
+            "node": "Map Leads (no emails)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Leads (no emails)": {
+      "main": [
+        [
+          {
+            "node": "Replace lemlist_lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LyoJWOuEw8JpQFb6"
+  }
+}

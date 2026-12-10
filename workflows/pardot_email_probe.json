@@ -1,0 +1,138 @@
+{
+  "name": "pardot_email_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Account Engagement (Pardot) — email API probe (EM2, Path A)\n\nPurpose: confirm we can reach the Account Engagement v5 API and see the per-email fields\n(opens/clicks/unsubscribes) before building the ingestion.\n\nSETUP (once, before running):\n1. On the 'AE: List Emails' node (Authentication = Predefined Credential Type → **Salesforce OAuth2 API**),\n   select your existing n8n Salesforce OAuth credential. AE v5 accepts the Salesforce token — but the\n   Connected App must include Account Engagement / Pardot API access and the user must be an AE user\n   (otherwise you'll get 401/403; the probe tells you which).\n2. Open the **Config** node and set `business_unit_id` (Setup → Account Engagement → Business Unit\n   Setup, starts `0Uv...`). It's sent as the required `Pardot-Business-Unit-Id` header.\n\nRUN: Execute workflow → open the *Summarize* node:\n- `pardot_api: REACHABLE` + `availableFields` → paste those back so we map the ingestion.\n- `NOT` → the message says whether it's the credential (401), access/scope (403), or the\n  Business Unit ID / field (400).\n\nNOTE: v5 `list-emails` confirms access + email list. If per-email open/click/unsub stats aren't on\nthis object, we'll add the stats endpoint next based on what the fields show.",
+        "height": 380,
+        "width": 480
+      },
+      "id": "sticky-ae-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        -160
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-ae-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-ae-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/list-emails?fields=id,name,sentAt&limit=10",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-ae-0001",
+      "name": "AE: List Emails",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        620,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reports whether the Account Engagement (Pardot) v5 API is reachable with the configured\n// Connected-App OAuth credential + Business Unit ID, and dumps the email fields returned so we\n// can design the per-email ingestion (opens / clicks / unsubscribes). neverError + fullResponse\n// means we always get {statusCode, body} here even on 401/403/400.\nconst r = $input.first().json;\nconst status = r.statusCode;\nconst body = r.body || r;\nif (status && status >= 400) {\n  const hint = status === 401 ? 'OAuth token invalid/expired — check the Connected App credential'\n    : status === 403 ? 'Authenticated but not authorised — user needs Account Engagement access / API scope'\n    : status === 400 ? 'Bad request — likely a wrong/missing field name or Business Unit ID header'\n    : `HTTP ${status}`;\n  return [{ json: { ok: false, pardot_api: hint, status, error: (body && (body.errors || body.message)) || body } }];\n}\nconst values = (body && body.values) || (body && body.data) || [];\nconst first = values[0] || {};\nconst fields = Object.keys(first);\nconst sample = values.slice(0, 3).map((e) => ({ id: e.id, name: e.name, sentAt: e.sentAt || e.createdAt }));\nreturn [{ json: { ok: true, pardot_api: 'REACHABLE', returned: values.length, availableFields: fields, sample } }];"
+      },
+      "id": "code-ae-0001",
+      "name": "Summarize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "AE: List Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List Emails": {
+      "main": [
+        [
+          {
+            "node": "Summarize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

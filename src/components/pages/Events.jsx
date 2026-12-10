@@ -94,7 +94,7 @@ export default function Events() {
       <div className="page-head">
         <div>
           <div className="page-title">Events <span className="accent">Performance</span></div>
-          <div className="page-sub">Webinars + in-person events · Salesforce-attributed funnel · FY2026</div>
+          <div className="page-sub">Webinars + in-person events · Salesforce-attributed funnel · FY{REPORTING_YEAR}</div>
         </div>
         <QuarterPills />
       </div>
@@ -384,7 +384,7 @@ function InPerson({ det }) {
             <strong>Excluded events (per your list):</strong>{' '}
             {excludedCs.map((c) => c.campaignName).join(' · ')} — removed from these figures and tables.
             {(exYear.won > 0 || exYear.pipeline > 0) && (
-              <> They are still generating <strong>{eur(exYear.pipeline)}</strong> pipeline and <strong>{eur(exYear.won)}</strong> closed-won in 2026 — counted in the <strong>ongoing impact</strong> panel at the bottom of this page, not hidden.</>
+              <> They are still generating <strong>{eur(exYear.pipeline)}</strong> pipeline and <strong>{eur(exYear.won)}</strong> closed-won in {REPORTING_YEAR} — counted in the <strong>ongoing impact</strong> panel at the bottom of this page, not hidden.</>
             )}
           </div>
         </div>
@@ -426,7 +426,7 @@ function EventTable({ title, sub, campaigns, ov, emptyMsg, att = null, hideClass
         <>
           <div className="panel-body" style={{ paddingBottom: 0 }}>
             <p className="panel-note" style={{ margin: 0, fontSize: 12, opacity: 0.75 }}>
-              Each row is the campaign's <strong>full 2026 contribution</strong> — the same basis as the Campaigns page,
+              Each row is the campaign's <strong>full {REPORTING_YEAR} contribution</strong> — the same basis as the Campaigns page,
               so the two pages tie per event. An opportunity created in an earlier quarter still counts towards the
               event that generated it. <strong>Opportunities</strong> = every opportunity created off this campaign;{' '}
               <strong>Qualified</strong> = those at a genuine stage and still open or won. <Explain id="campaignWindow" />

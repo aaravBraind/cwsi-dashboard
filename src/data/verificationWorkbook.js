@@ -23,7 +23,7 @@ import {
   getVerificationData, getKpiTracker, getWebTraffic, getLinkedInSnapshot,
   getAeEmailEngagement, getCurrentVsOngoing,
 } from './queries'
-import { REPORTING_END_ISO, isNA } from './constants'
+import { REPORTING_END_ISO, REPORTING_YEAR, isNA } from './constants'
 
 const S = String
 const N = Number
@@ -47,11 +47,11 @@ const str = (v) => (v == null ? null : String(v))
 const numOr = (v) => (v == null || v === '' || isNA(v) || Number.isNaN(Number(v)) ? null : Number(v))
 
 const REGION_LABEL = { all: 'All regions', UKI: 'UKI', BELUX: 'BeLux', NL: 'NL' }
-const QUARTER_LABEL = { q1: 'Q1 2026', q2: 'Q2 2026', q3: 'Q3 2026', q4: 'Q4 2026', ytd: 'Year to date 2026' }
+const quarterLabelOf = (q) => (q && q !== 'ytd' ? `${q.toUpperCase()} ${REPORTING_YEAR}` : `Year to date ${REPORTING_YEAR}`)
 
 export async function generateVerificationWorkbook(filters = {}) {
   const scopeRegion = REGION_LABEL[filters.region || 'all'] || filters.region
-  const scopeQuarter = QUARTER_LABEL[filters.quarter || 'ytd'] || filters.quarter
+  const scopeQuarter = quarterLabelOf(filters.quarter || 'ytd')
   const today = new Date().toISOString().slice(0, 10)
   const cap = today < REPORTING_END_ISO ? today : REPORTING_END_ISO
 

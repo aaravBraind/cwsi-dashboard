@@ -12,6 +12,11 @@ import { hasSource } from '../../data/metricSources'
 import MarketingBudget from '../MarketingBudget'
 import CurrentVsOngoing from '../CurrentVsOngoing'
 import { SALES_EXCLUDED_BY_DEFAULT, SALES_CAMPAIGN_LABELS } from '../../data/attribution'
+import { REPORTING_YEAR } from '../../data/constants'
+import { budgetForYear } from '../../data/thresholds'
+
+// The budget is quoted to the cent, as CWSI supplied it.
+const eurCents = (v) => `€${Number(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 // Status lights + %-of-target follow the ACTIVE quarter pill (Q1..Q4 → that
 // quarter's target; YTD → FY), reading the EDITABLE kpi_targets DB table — so a
@@ -29,7 +34,7 @@ export default function Overview() {
             Marketing <span className="accent">Intelligence</span> Dashboard
           </div>
           <div className="page-sub">
-            Quarterly KPI view · FY2026 · Source: Salesforce
+            Quarterly KPI view · FY{REPORTING_YEAR} · Source: Salesforce
           </div>
         </div>
         <QuarterPills />
@@ -97,7 +102,12 @@ function Body({ data }) {
         <div className="panel-head">
           <div className="left">
             <div className="panel-title">Marketing Budget — Actual Spend</div>
-            <div className="panel-sub">From the budget tracker (EUR) · annual budget €466,394.92 · of which MDF €86,394.92</div>
+            <div className="panel-sub">
+              From the budget tracker (EUR) ·{' '}
+              {budgetForYear(REPORTING_YEAR)
+                ? `annual budget ${eurCents(budgetForYear(REPORTING_YEAR).total)} · of which MDF ${eurCents(budgetForYear(REPORTING_YEAR).mdf)}`
+                : `${REPORTING_YEAR} budget not supplied yet`}
+            </div>
           </div>
           <span className="chip blue">EUR</span>
         </div>

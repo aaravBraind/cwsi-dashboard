@@ -1,8 +1,8 @@
 // ---- Board Pack AI client (T-7) ------------------------------------------
-// The seam between the app and the AI layer. The Anthropic call CANNOT run in the
+// The seam between the app and the AI layer. The OpenAI call CANNOT run in the
 // browser (the API key is a secret), so it runs in n8n: the app POSTs the
-// app-computed figure set to an n8n webhook, n8n builds the Claude prompt + calls
-// the Anthropic API (key held as an n8n credential) and returns the structured
+// app-computed figure set to an n8n webhook, n8n builds the prompt + calls the
+// OpenAI API (gpt-6-sol; key held as an n8n credential) and returns the structured
 // narrative + recommendations. See workflows/board_pack_generate.json.
 //
 // The app then runs the trace-to-data validator over the response — the
@@ -11,6 +11,7 @@
 
 import { validateBoardPack } from './traceValidator'
 import { supabase } from '../lib/supabaseClient'
+import { REPORTING_YEAR } from './constants'
 
 const WEBHOOK_URL = import.meta.env.VITE_BOARDPACK_WEBHOOK_URL
 
@@ -26,7 +27,7 @@ export async function generateBoardNarrative(figureSet) {
   if (!WEBHOOK_URL) {
     throw new Error(
       'Board-pack AI endpoint not configured. Set VITE_BOARDPACK_WEBHOOK_URL in .env ' +
-        '(the n8n webhook that calls Claude — see workflows/board_pack_generate.json).',
+        '(the n8n webhook that generates the narrative — see workflows/board_pack_generate.json).',
     )
   }
 
@@ -86,6 +87,11 @@ export async function getLatestBoardPack({ region, quarter } = {}) {
     .select('model,figure_set,narrative,recommendations,validation,generated_at')
     .eq('region', region || 'all')
     .eq('quarter', quarter || 'ytd')
+    // Same quarter, same YEAR: the pack stores its year in figure_set.meta.year. Packs saved
+    // before the year picker carry none and are all 2026's.
+    .or(REPORTING_YEAR === 2026
+      ? 'figure_set->meta->>year.is.null,figure_set->meta->>year.eq.2026'
+      : `figure_set->meta->>year.eq.${REPORTING_YEAR}`)
     .order('generated_at', { ascending: false })
     .limit(1)
   if (error) throw error

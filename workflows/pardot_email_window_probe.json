@@ -1,0 +1,345 @@
+{
+  "name": "pardot_email_window_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Account Engagement — probe 3: the two things still unknown (OPEN_ITEMS B1b)\n\nProbe 2 answered the big question — **the counters live on the v4 `do/stats` endpoint** (sent 863,\ndelivered 538, unique_opens 119, opt_outs 20 … on email 84390732). Two gaps remain, both blocking\nthe ingestion:\n\n**A. Which email-object fields are valid?** Probe 2's field list is INCOMPLETE, not wrong: 21 of 35\ncandidates came back **429 \"concurrent request limit\"**, which is not a rejection. Proof it's not:\n`name` landed in that bucket, and probe 1 already returned `name` successfully. So we re-test **only\nthe unknowns**, this time **one request at a time** (n8n's HTTP node fires all items concurrently by\ndefault — that's what tripped the limit), with retries. The field we actually need is **`campaignId`**:\nwithout it we cannot join an AE email to a Salesforce campaign, and the Email page is organised by\ncampaign.\n\nEach request carries a **positive control** (`name`, known valid) and a **negative control**\n(a field that cannot exist). If either control comes out wrong, the summary says so rather than\nhanding you a field list to trust.\n\n**B. How do we ask AE for 2026 only?** Everything AE returned so far is 2023 — the default page is\noldest-first and AE holds history far outside our 2026-only reporting scope. We try 5 query-param\nvariants (ordering + date filters) and report which the API accepts and what date range each returns.\nThe winner becomes the ingestion's window. The newest email id found is then run through the **v4\n`do/stats`** call, to confirm the counters are populated for a *recent* send and not just the 2023 one.\n\nSETUP: same as before — both HTTP nodes on the **Salesforce OAuth2** credential, `business_unit_id`\nin **Config**.\n\nRUN: Execute → open **Summarize Fields** and **Summarize Window** and paste both back.\nSlower than probe 2 by design (~1.5s per request) — that is the rate-limit fix, not a hang.\n\nRead-only: every request is a GET.",
+        "height": 640,
+        "width": 540
+      },
+      "id": "sticky-aew-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -300,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-aew-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        280,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-aew-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        500,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Only the fields probe 2 could NOT decide (all 429 = rate-limited, not rejected).\n// Already settled by probe 2, so not re-tested:\n//   VALID   → subject, createdAt, createdById, updatedAt, updatedById, sentAt, folderId, trackerDomainId\n//   INVALID → replyToOptions, sentCount, uniqueOpenCount, bounceCount, softBouncedCount, emailStats\n//             (genuine 400 \"invalid or unknown field\")\nconst unknown = [\n  // the one that matters — links an AE email to a Salesforce campaign\n  'campaignId',\n  // email metadata we'd want on the per-email table\n  'isSent', 'isPaused', 'operationalEmail', 'isOperational', 'clientType', 'emailTemplateId',\n  'isOneToOne', 'textMessage', 'htmlMessage', 'senderOptions',\n  // counter-shaped names still undecided — cheap to rule out now that we know the v4 stats\n  // endpoint works, so we can stop wondering whether a one-call ingestion was possible\n  'deliveredCount', 'openCount', 'clickCount', 'uniqueClickCount', 'optOutCount',\n  'unsubscribeCount', 'hardBouncedCount', 'spamComplaintCount', 'stats',\n];\n// Controls, checked in the summary:\n//   name = known VALID (probe 1 returned it) → must come back accepted\n//   braind_control_* = cannot exist          → must come back rejected\nconst withControls = ['name', ...unknown, 'braind_control_field_does_not_exist'];\nreturn withControls.map((field) => ({ json: { field } }));"
+      },
+      "id": "code-aew-fields",
+      "name": "Build Unknown Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/list-emails?limit=1&fields=id,{{ $json.field }}",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-aew-fields",
+      "name": "AE: Test Field (1/s)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        940,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Three buckets, not two — a 429 means \"we still don't know\", and calling it a rejection is how\n// probe 2 produced a field list that looked authoritative but was 60% unanswered.\nconst candidates = $('Build Unknown Fields').all().map((i) => i.json.field);\nconst INVALID_RE = /invalid or unknown field/i;\nconst valid = [], invalid = [], stillUnknown = [], sampleValues = {};\n\n$input.all().forEach((item, idx) => {\n  const field = candidates[idx];\n  const r = item.json || {};\n  const status = r.statusCode;\n  const body = r.body || {};\n  const errText = JSON.stringify(body.errors || body.message || body.code || body || '');\n  if (status === 200) {\n    valid.push(field);\n    const row = ((body.values || body.data || [])[0]) || {};\n    if (Object.prototype.hasOwnProperty.call(row, field)) {\n      const v = row[field];\n      sampleValues[field] = typeof v === 'string' && v.length > 120 ? v.slice(0, 120) + '…' : v;\n    }\n  } else if (status === 400 && INVALID_RE.test(errText)) {\n    invalid.push(field);\n  } else {\n    stillUnknown.push({ field, status, error: errText.slice(0, 160) });\n  }\n});\n\nconst POS = 'name', NEG = 'braind_control_field_does_not_exist';\nconst posOk = valid.includes(POS);\nconst negOk = invalid.includes(NEG);\nconst strip = (a) => a.filter((f) => f !== POS && f !== NEG);\n\nreturn [{ json: {\n  probe: 'AE v5 list-email object — the fields probe 2 could not decide',\n  controls: { positive: posOk ? 'PASS' : 'FAIL', negative: negOk ? 'PASS' : 'FAIL' },\n  trustworthy: posOk && negOk,\n  warning: (posOk && negOk) ? undefined\n    : 'CONTROLS FAILED — do not trust the buckets below. ' +\n      (posOk ? '' : 'A field known to be valid (name) was not accepted. ') +\n      (negOk ? '' : 'A field that cannot exist was not rejected.'),\n  campaignId: valid.includes('campaignId') ? 'VALID — AE emails carry a campaign link, the SF join is possible'\n    : invalid.includes('campaignId') ? 'INVALID — no campaign link on the email object; the SF join needs another route'\n    : 'STILL UNKNOWN — re-run; this one blocks the campaign join',\n  validFields: strip(valid),\n  invalidFields: strip(invalid),\n  stillUnknown,\n  countersOnObject: strip(valid).filter((f) => /count|stats/i.test(f)),\n  sampleValues,\n} }];"
+      },
+      "id": "code-aew-fieldsum",
+      "name": "Summarize Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// How do we ask AE for 2026 sends only? Everything we've seen is 2023 because the default page is\n// oldest-first. Try the plausible variants and let the API tell us which it supports — guessing this\n// wrong means the ingestion either misses 2026 emails or drags in years of legacy sends (the exact\n// trap that made fact_email_engagement surface 2021/2022 campaigns).\nconst B = 'https://pi.pardot.com/api/v5/objects/list-emails';\nconst F = 'fields=id,name,sentAt';\nreturn [\n  { url: `${B}?${F}&limit=5`, note: 'BASELINE — default order (expect oldest-first, 2023)' },\n  { url: `${B}?${F}&limit=5&orderBy=sentAt%20desc`, note: 'orderBy sentAt desc (v5 spaced syntax)' },\n  { url: `${B}?${F}&limit=5&orderBy=-sentAt`, note: 'orderBy -sentAt (v5 minus-prefix syntax)' },\n  { url: `${B}?${F}&limit=5&sentAtAfterOrEqualTo=2026-01-01T00:00:00Z`, note: 'date filter — sentAtAfterOrEqualTo' },\n  { url: `${B}?${F}&limit=5&sentAtAfter=2026-01-01T00:00:00Z`, note: 'date filter — sentAtAfter' },\n].map((e) => ({ json: e }));"
+      },
+      "id": "code-aew-window",
+      "name": "Build Window Variants",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-aew-window",
+      "name": "AE: Try Window Variant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        940,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Report which windowing syntax AE accepts + what each returned, then pick the newest email id we\n// saw anywhere so the next node can confirm the v4 counters are populated for a RECENT send.\nconst planned = $('Build Window Variants').all().map((i) => i.json);\nlet newest = null;\n\nconst results = $input.all().map((item, idx) => {\n  const plan = planned[idx] || {};\n  const r = item.json || {};\n  const status = r.statusCode;\n  const body = r.body || {};\n  if (status !== 200) {\n    const err = body.errors || body.message || body.code || body;\n    return { variant: plan.note, url: plan.url, status, ok: false,\n             error: (typeof err === 'string' ? err : JSON.stringify(err)).slice(0, 240) };\n  }\n  const rows = body.values || body.data || [];\n  const dates = rows.map((x) => x.sentAt).filter(Boolean).sort();\n  rows.forEach((x) => {\n    if (!x.sentAt) return;\n    if (!newest || x.sentAt > newest.sentAt) newest = { id: x.id, name: x.name, sentAt: x.sentAt };\n  });\n  return { variant: plan.note, url: plan.url, status, ok: true,\n           returned: rows.length,\n           firstSentAt: dates[0] || null,\n           lastSentAt: dates[dates.length - 1] || null,\n           has2026: dates.some((d) => String(d).startsWith('2026')),\n           nextPageToken: body.nextPageToken ? 'present (more pages exist)' : 'none' };\n});\n\nconst usable = results.filter((r) => r.ok && r.has2026);\nreturn [{ json: {\n  probe: 'How do we window AE emails to 2026?',\n  recommendedWindow: usable.length ? usable[0].variant : null,\n  verdict: usable.length\n    ? `Use \"${usable[0].variant}\" — it returned 2026 sends.`\n    : 'None of the variants surfaced a 2026 send. Either AE genuinely has no 2026 list emails (check in the AE UI: Marketing → Emails → sort by sent date), or none of these param syntaxes is supported and we page through instead. The per-variant errors below say which.',\n  newestEmailSeen: newest,\n  results,\n} }];"
+      },
+      "id": "code-aew-winsum",
+      "name": "Summarize Window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/email/version/4/do/stats/id/{{ $json.newestEmailSeen ? $json.newestEmailSeen.id : 84390732 }}?format=json",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-aew-recentstats",
+      "name": "AE: Stats on Newest Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [
+        1380,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Confirms the v4 counters are populated for the most recent send we could find — not just the 2023\n// email probe 2 happened to test. If a recent email returns zeros across the board, the feed is\n// technically working but has nothing to report, which is a very different conversation with the\n// client than \"the numbers are wrong\".\nconst target = $('Summarize Window').first().json.newestEmailSeen;\nconst r = $input.first().json || {};\nconst body = r.body || {};\nif (r.statusCode !== 200) {\n  return [{ json: { ok: false, email: target, status: r.statusCode,\n                    error: JSON.stringify(body).slice(0, 300) } }];\n}\nconst s = body.stats || {};\nconst num = (v) => (v === undefined || v === null ? null : Number(v));\nconst sent = num(s.sent), delivered = num(s.delivered);\nreturn [{ json: {\n  ok: true,\n  email: target || 'fell back to 84390732 (no newer email found)',\n  counters: {\n    sent, delivered,\n    hard_bounced: num(s.hard_bounced), soft_bounced: num(s.soft_bounced),\n    unique_opens: num(s.unique_opens), total_opens: num(s.opens),\n    unique_clicks: num(s.unique_clicks), total_clicks: num(s.total_clicks),\n    opt_outs: num(s.opt_outs), spam_complaints: num(s.spam_complaints),\n  },\n  aeOwnRates: {\n    delivery_rate: s.delivery_rate, opens_rate: s.opens_rate,\n    click_through_rate: s.click_through_rate,\n    unique_click_through_rate: s.unique_click_through_rate,\n    opt_out_rate: s.opt_out_rate,\n  },\n  // internal consistency: AE's own sent should equal delivered + both bounce types\n  arithmeticHolds: (sent !== null && delivered !== null)\n    ? (delivered + num(s.soft_bounced) + num(s.hard_bounced)) === sent\n    : null,\n  populated: !!sent,\n  verdict: sent ? 'Counters populated for a recent send — the feed will have real numbers.'\n                : 'Counters are zero/absent for this email. Endpoint works; this send just has no engagement recorded.',\n} }];"
+      },
+      "id": "code-aew-recentsum",
+      "name": "Summarize Recent Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Build Unknown Fields",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Window Variants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Unknown Fields": {
+      "main": [
+        [
+          {
+            "node": "AE: Test Field (1/s)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Test Field (1/s)": {
+      "main": [
+        [
+          {
+            "node": "Summarize Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Window Variants": {
+      "main": [
+        [
+          {
+            "node": "AE: Try Window Variant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Try Window Variant": {
+      "main": [
+        [
+          {
+            "node": "Summarize Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize Window": {
+      "main": [
+        [
+          {
+            "node": "AE: Stats on Newest Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Stats on Newest Email": {
+      "main": [
+        [
+          {
+            "node": "Summarize Recent Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

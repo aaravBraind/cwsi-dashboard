@@ -1,0 +1,153 @@
+{
+  "name": "pardot_campaign_bridge_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AE → Salesforce campaign bridge, take 2 (OPEN_ITEMS B1c)\n\n**The problem this solves.** The email feed works: 133 AE emails for 2026 are in `fact_ae_email`,\nkeyed to **19 Pardot campaign ids**. But `Campaign.pi__Pardot_Campaign_Id__c` came back **NULL on all\n514 Salesforce campaigns**, so the Salesforce-side bridge is empty and none of the 133 emails resolved\nto a campaign. That field is populated when campaigns originate in Pardot; CWSI's are created in\nSalesforce and synced *outward*, which would leave it blank.\n\n**So try the link from the other end.** An Account Engagement campaign usually carries the Salesforce\nid it is synced with. If AE exposes that, we get an **exact** join with no Salesforce change at all —\nstrictly better than what we built, and far better than matching on campaign names.\n\n**Branch A — does the AE campaign object expose a Salesforce id?** One candidate field per request\n(a single invalid name 400s the whole call), throttled 1/1.5s, with a **positive control** (`name`)\nand a **negative control** (impossible field). Candidates include the several spellings this field\ngoes by across AE API versions.\n\n**Branch B — what are our 19 campaigns actually called?** Fetches each id we hold and reports its AE\nname (plus the Salesforce id if branch A found one). Even if no id field exists, the names tell us\nwhether a name-based match is viable and how risky it looks.\n\nSETUP: same as every other probe — Salesforce OAuth2 credential on both HTTP nodes,\n`business_unit_id` in **Config**. Read-only: every request is a GET.\n\nRUN: Execute → paste back **Summarize Bridge Fields** and **Summarize Campaigns**.\n~30 requests at 1.5s each, so give it a minute.",
+        "height": 620,
+        "width": 540
+      },
+      "id": "sticky-brg-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-300, -120]
+    },
+    {
+      "parameters": {},
+      "id": "manual-brg-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [280, 340]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            },
+            {
+              "id": "ids1",
+              "name": "campaign_ids",
+              "value": "270163,275019,286866,286368,280367,264297,272064,283943,289532,266961,290229,274494,276936,281529,201033,272916,276957,272913,201912",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-brg-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [500, 340]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which fields does the AE CAMPAIGN object expose — and does one of them carry the Salesforce id?\n// The same field has gone by several names across Pardot/AE API generations and connector versions,\n// so we test the plausible spellings rather than betting on one and concluding \"not available\".\nconst candidates = [\n  // the ones that would give us an exact bridge\n  'salesforceId', 'salesforceCampaignId', 'crmId', 'crmFid', 'fid', 'sfdcId', 'externalId',\n  // ordinary metadata — also tells us what a campaign row can carry\n  'archiveDate', 'isDeleted', 'folderId', 'createdAt', 'updatedAt', 'cost',\n];\n// name = known-good on every AE object we've touched → must be accepted (positive control)\n// braind_control_* = cannot exist → must be rejected (negative control)\nreturn ['name', ...candidates, 'braind_control_field_does_not_exist'].map((field) => ({ json: { field } }));"
+      },
+      "id": "code-brg-fields",
+      "name": "Build Bridge Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 200]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/campaigns?limit=1&fields=id,{{ $json.field }}",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Pardot-Business-Unit-Id", "value": "={{ $('Config').first().json.business_unit_id }}" },
+            { "name": "Accept", "value": "application/json" }
+          ]
+        },
+        "options": {
+          "batching": { "batch": { "batchSize": 1, "batchInterval": 1500 } },
+          "response": { "response": { "responseFormat": "json", "fullResponse": true, "neverError": true } }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-brg-fields",
+      "name": "AE: Test Campaign Field",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [940, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Three buckets — a 429 means \"still unknown\", never \"rejected\" (the mistake that made an earlier\n// field list look authoritative when 60% of it was unanswered).\nconst candidates = $('Build Bridge Candidates').all().map((i) => i.json.field);\nconst INVALID_RE = /invalid or unknown field|not queryable/i;\nconst valid = [], invalid = [], stillUnknown = [], sampleValues = {};\n\n$input.all().forEach((item, idx) => {\n  const field = candidates[idx];\n  const r = item.json || {};\n  const body = r.body || {};\n  const errText = JSON.stringify(body.errors || body.message || body.code || body || '');\n  if (r.statusCode === 200) {\n    valid.push(field);\n    const row = ((body.values || body.data || [])[0]) || {};\n    if (Object.prototype.hasOwnProperty.call(row, field)) sampleValues[field] = row[field];\n  } else if (r.statusCode === 400 && INVALID_RE.test(errText)) {\n    invalid.push(field);\n  } else {\n    stillUnknown.push({ field, status: r.statusCode, error: errText.slice(0, 160) });\n  }\n});\n\nconst POS = 'name', NEG = 'braind_control_field_does_not_exist';\nconst posOk = valid.includes(POS), negOk = invalid.includes(NEG);\nconst strip = (a) => a.filter((f) => f !== POS && f !== NEG);\nconst BRIDGE = ['salesforceId', 'salesforceCampaignId', 'crmId', 'crmFid', 'fid', 'sfdcId', 'externalId'];\nconst bridgeFound = strip(valid).filter((f) => BRIDGE.includes(f));\n\nreturn [{ json: {\n  probe: 'Does the AE campaign object carry a Salesforce id?',\n  controls: { positive: posOk ? 'PASS' : 'FAIL', negative: negOk ? 'PASS' : 'FAIL' },\n  trustworthy: posOk && negOk,\n  warning: (posOk && negOk) ? undefined : 'CONTROLS FAILED — do not trust the buckets below.',\n  bridgeField: bridgeFound[0] || null,\n  verdict: bridgeFound.length\n    ? `EXACT BRIDGE AVAILABLE via \\`${bridgeFound[0]}\\` — join AE→SF from the AE side, no Salesforce change needed.`\n    : 'No Salesforce-id field on the AE campaign object. Fall back to: (a) populate pi__Pardot_Campaign_Id__c in Salesforce, or (b) match on campaign name — see the other branch for how risky that looks.',\n  validFields: strip(valid),\n  invalidFields: strip(invalid),\n  stillUnknown,\n  sampleValues,\n} }];"
+      },
+      "id": "code-brg-fieldsum",
+      "name": "Summarize Bridge Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// One request per campaign id we actually hold engagement for. Ids come from `fact_ae_email`\n// (19 distinct Pardot campaigns behind the 133 ingested 2026 emails).\n// Requests id,name only — the safe pair. If branch A finds a Salesforce-id field, add it here and\n// re-run; the point of this pass is to learn the AE campaign NAMES either way.\nconst ids = String($('Config').first().json.campaign_ids).split(',').map((s) => s.trim()).filter(Boolean);\nreturn ids.map((id) => ({ json: { id } }));"
+      },
+      "id": "code-brg-ids",
+      "name": "Build Campaign Ids",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 480]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/campaigns/{{ $json.id }}?fields=id,name",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Pardot-Business-Unit-Id", "value": "={{ $('Config').first().json.business_unit_id }}" },
+            { "name": "Accept", "value": "application/json" }
+          ]
+        },
+        "options": {
+          "batching": { "batch": { "batchSize": 1, "batchInterval": 1500 } },
+          "response": { "response": { "responseFormat": "json", "fullResponse": true, "neverError": true } }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-brg-campaigns",
+      "name": "AE: Get Campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "position": [940, 480]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Report each AE campaign's name so we can judge whether a name-based match to Salesforce is\n// viable — and how dangerous it would be. Paired by index (pairedItem is unreliable after a fan-out).\nconst ids = $('Build Campaign Ids').all().map((i) => i.json.id);\nconst rows = [], failed = [];\n\n$input.all().forEach((item, idx) => {\n  const id = ids[idx];\n  const r = item.json || {};\n  const body = r.body || {};\n  if (r.statusCode !== 200) {\n    failed.push({ id, status: r.statusCode, error: JSON.stringify(body).slice(0, 160) });\n    return;\n  }\n  rows.push({ ae_campaign_id: String(body.id ?? id), ae_campaign_name: body.name ?? null });\n});\n\n// If two AE campaigns share a name, a name-based join is ambiguous by construction — worth knowing\n// before anyone proposes it as the fallback.\nconst byName = {};\nrows.forEach((r) => { byName[r.ae_campaign_name] = (byName[r.ae_campaign_name] || 0) + 1; });\nconst duplicateNames = Object.entries(byName).filter(([, n]) => n > 1).map(([n]) => n);\n\nreturn [{ json: {\n  probe: 'AE campaign names behind the 133 ingested emails',\n  resolved: rows.length,\n  failed,\n  duplicateNames,\n  nameJoinRisk: duplicateNames.length\n    ? `${duplicateNames.length} AE campaign name(s) are not unique — a name-based join would be ambiguous.`\n    : 'All AE campaign names are distinct within this set (necessary but not sufficient — they still have to match the Salesforce names exactly).',\n  campaigns: rows,\n} }];"
+      },
+      "id": "code-brg-campsum",
+      "name": "Summarize Campaigns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 480]
+    }
+  ],
+  "connections": {
+    "Execute workflow": { "main": [[{ "node": "Config", "type": "main", "index": 0 }]] },
+    "Config": { "main": [[
+      { "node": "Build Bridge Candidates", "type": "main", "index": 0 },
+      { "node": "Build Campaign Ids", "type": "main", "index": 0 }
+    ]] },
+    "Build Bridge Candidates": { "main": [[{ "node": "AE: Test Campaign Field", "type": "main", "index": 0 }]] },
+    "AE: Test Campaign Field": { "main": [[{ "node": "Summarize Bridge Fields", "type": "main", "index": 0 }]] },
+    "Build Campaign Ids": { "main": [[{ "node": "AE: Get Campaign", "type": "main", "index": 0 }]] },
+    "AE: Get Campaign": { "main": [[{ "node": "Summarize Campaigns", "type": "main", "index": 0 }]] }
+  }
+}

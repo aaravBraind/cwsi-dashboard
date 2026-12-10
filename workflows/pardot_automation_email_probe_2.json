@@ -1,0 +1,571 @@
+{
+  "name": "pardot_automation_email_probe_2",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AE automation-email probe 2 (read-only)\n\nProbe 1 (24 Sep) proved the E7 / E3-E5 workflow emails exist (18 templates) and their send/open/click activity is recorded against their campaigns. This probe checks WHICH FILTERS the API honours, so the ingestion can fetch only these campaigns' activity instead of paging every email CWSI sends.\n\nWRITES NOTHING. Run once and send the **Verdict** output.",
+        "height": 300,
+        "width": 520
+      },
+      "id": "1c8087ff-55cd-4962-906f-a32c43bd6f9d",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "01132aa0-9cb0-4dc1-9c77-50efa920e72e",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv3z000000k9cQCAQ",
+              "type": "string"
+            },
+            {
+              "id": "c1",
+              "name": "campaign_ids",
+              "value": "283376,289875",
+              "type": "string"
+            },
+            {
+              "id": "t1",
+              "name": "template_ids",
+              "value": "57155,57158,57161,57218,57221,57224,58668,58671,58674,58677,58680,58683,58686,58689,58692,58695,58698,58701",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "17a37f97-8aa9-4dbf-b469-b344dbf8c6e4",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/engagement-studio-programs?fields=id,name,status,createdAt&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "2d26fb5a-7a29-4b09-91b5-561dc974c88a",
+      "name": "Q1 Programs (all)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/emails?campaignId=283376&fields=id,name,campaignId,emailTemplateId,sentAt&limit=200",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "c6d4e61d-4ae1-40be-8e15-7920c26620c5",
+      "name": "Q2 Emails by campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        660,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/emails?emailTemplateId=57155&fields=id,name,campaignId,emailTemplateId,sentAt&limit=200",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "b27fa7d6-5dda-4576-9ccf-819b48b47438",
+      "name": "Q3 Emails by template",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/visitor-activities?campaignId=283376&fields=id,type,typeName,campaignId,emailId,emailTemplateId,createdAt&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "6ddfae39-de52-47ea-b031-aa6d00651fd5",
+      "name": "Q4 Activities by campaign",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1100,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/visitor-activities?emailTemplateId=57155&fields=id,type,typeName,campaignId,emailId,emailTemplateId,createdAt&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "0b512c9f-55cf-4322-978e-54b718160129",
+      "name": "Q5 Activities by template",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/visitor-activities?type=6&fields=id,type,typeName,campaignId,emailId,emailTemplateId,createdAt&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "7bfa0202-943c-483b-87c0-4293e8fb50af",
+      "name": "Q6 Activities by type",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1540,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/visitor-activities?createdAtAfterOrEqualTo=2026-06-01T00:00:00%2B00:00&fields=id,type,typeName,campaignId,emailId,emailTemplateId,createdAt&orderBy=createdAt%20asc&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "c2eb0e42-a927-44ca-b7fe-0550d15c2112",
+      "name": "Q7 Activities since June",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/visitorActivity/version/4/do/query?format=json&type=6,11,1,12&campaign_id=283376&limit=200",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "6475b421-72a9-4e25-a0f7-57d456b6f5d0",
+      "name": "Q8 v4 activity query",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1980,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// For each probe: did the endpoint answer, and did the FILTER actually apply?\n// A filter the API ignores returns unrelated rows, so \"matches\" is compared with the row count.\nconst cfg = $('Config').first().json;\nconst CAMP = new Set(String(cfg.campaign_ids).split(',').map(Number));\nconst TPL = new Set(String(cfg.template_ids).split(',').map(Number));\nconst names = ['Q1 Programs (all)','Q2 Emails by campaign','Q3 Emails by template','Q4 Activities by campaign',\n  'Q5 Activities by template','Q6 Activities by type','Q7 Activities since June','Q8 v4 activity query'];\nconst out = {};\nfor (const n of names) {\n  const r = $(n).first().json || {};\n  const b = r.body || {};\n  let rows = b.values || b.data || [];\n  if (n.startsWith('Q8')) { const va = (b.result && (b.result.visitor_activity || b.result.visitorActivity)) || []; rows = Array.isArray(va) ? va : [va]; }\n  const camp = (x) => Number(x.campaignId ?? x.campaign_id ?? (x.campaign && x.campaign.id));\n  const tpl = (x) => Number(x.emailTemplateId ?? x.email_template_id);\n  const byType = {};\n  for (const x of rows) { const t = x.typeName || x.type_name || x.type; byType[t] = (byType[t] || 0) + 1; }\n  out[n] = {\n    status: r.statusCode,\n    error: r.statusCode === 200 ? null : JSON.stringify(b).slice(0, 300),\n    rows: rows.length,\n    truncated: !!(b.nextPageToken || b.nextPageUrl),\n    matchCampaign: rows.filter((x) => CAMP.has(camp(x))).length,\n    matchTemplate: rows.filter((x) => TPL.has(tpl(x))).length,\n    byType,\n    oldest: rows.map((x) => x.createdAt || x.sentAt || x.created_at).filter(Boolean).sort()[0] || null,\n    newest: rows.map((x) => x.createdAt || x.sentAt || x.created_at).filter(Boolean).sort().slice(-1)[0] || null,\n    sample: n.startsWith('Q1') ? rows.filter((p) => /E7|E3|E5|365/i.test(p.name || '')).map((p) => `${p.id} · ${p.name} · ${p.status}`)\n                               : rows.slice(0, 2),\n  };\n}\nreturn [{ json: out }];\n"
+      },
+      "id": "d4d9d712-0504-4a61-b41c-306b99d0c420",
+      "name": "Verdict",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Q1 Programs (all)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q1 Programs (all)": {
+      "main": [
+        [
+          {
+            "node": "Q2 Emails by campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q2 Emails by campaign": {
+      "main": [
+        [
+          {
+            "node": "Q3 Emails by template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q3 Emails by template": {
+      "main": [
+        [
+          {
+            "node": "Q4 Activities by campaign",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q4 Activities by campaign": {
+      "main": [
+        [
+          {
+            "node": "Q5 Activities by template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q5 Activities by template": {
+      "main": [
+        [
+          {
+            "node": "Q6 Activities by type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q6 Activities by type": {
+      "main": [
+        [
+          {
+            "node": "Q7 Activities since June",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q7 Activities since June": {
+      "main": [
+        [
+          {
+            "node": "Q8 v4 activity query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Q8 v4 activity query": {
+      "main": [
+        [
+          {
+            "node": "Verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

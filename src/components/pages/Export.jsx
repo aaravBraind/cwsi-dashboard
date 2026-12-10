@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useFilters } from '../../filters/FilterContext'
-import { REGIONS, QUARTER_PILLS } from '../../data/constants'
+import { REGIONS, QUARTER_PILLS, REPORTING_YEAR } from '../../data/constants'
 import { I } from '../icons'
 import { reportError } from '../../lib/sentry'
 
@@ -40,7 +40,7 @@ export default function Export() {
       <div className="page-head">
         <div>
           <div className="page-title">Export <span className="accent">Data</span></div>
-          <div className="page-sub">Export any report as a branded PDF or an editable PPTX deck — pick the region &amp; quarter at export</div>
+          <div className="page-sub">Export any report as a branded PDF or an editable PPTX deck — pick the region &amp; quarter at export · year {REPORTING_YEAR} (change it with the year picker on any page)</div>
         </div>
       </div>
 
@@ -130,7 +130,7 @@ function ExportDialog({ report, title, format, defaultRegion, defaultQuarter, on
             <label>Quarter</label>
             <select className="modal-select" value={quarter} onChange={(e) => setQuarter(e.target.value)} disabled={busy}>
               {QUARTER_PILLS.map((q) => (
-                <option key={q.q} value={q.q}>{q.q === 'ytd' ? 'YTD (full year)' : `${q.label} 2026`}</option>
+                <option key={q.q} value={q.q}>{q.q === 'ytd' ? `YTD ${REPORTING_YEAR} (full year)` : `${q.label} ${REPORTING_YEAR}`}</option>
               ))}
             </select>
           </div>

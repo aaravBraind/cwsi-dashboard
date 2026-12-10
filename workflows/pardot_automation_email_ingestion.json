@@ -1,0 +1,507 @@
+{
+  "name": "pardot_automation_email_ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Automated (workflow) emails → fact_ae_email\n\nThe E7 and E3/E5 email workflows are Engagement Studio programmes. Their sends are not in the list-email catalogue the other email feed reads, so their opens / clicks / unsubscribes were missing from the dashboard (Margot, 23 Sep).\n\nHOW (proven by probes 1–3, 24 Sep 2026):\n1. v4 visitor-activity query, filtered by campaign (`campaign_id` — v5 rejects this filter), type 6 = email sent, paged 200 at a time.\n2. Each batch of sends carries a `list_email_id`; collect the distinct ones.\n3. v4 `email/do/stats` per list email = Account Engagement's own delivered / opens / clicks / opt-outs.\n4. Upsert into fact_ae_email (same shape as the list-email feed), campaign_key = the Salesforce campaign, so the Email page's workflow families pick them up.\n\nSAFETY: stops without writing if any page fails or fewer than 98% of sends are read. Throttled (Account Engagement 429s on concurrency).\n\nAdd a campaign = one `ae:sf` pair in Config.campaigns.",
+        "height": 520,
+        "width": 560
+      },
+      "id": "56987b99-c94d-4a65-9c23-86f4d9314902",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -620,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 5,
+              "triggerAtMinute": 40
+            }
+          ]
+        }
+      },
+      "id": "8ef60448-8ec3-4cd4-9e32-ca4f966c5ad1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        -100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "454f4823-aae1-4d31-8bad-2d13fdd32ad7",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv3z000000k9cQCAQ",
+              "type": "string"
+            },
+            {
+              "id": "snap1",
+              "name": "snapshot_date",
+              "value": "={{ $now.toFormat('yyyy-MM-dd') }}",
+              "type": "string"
+            },
+            {
+              "id": "hist1",
+              "name": "history_start",
+              "value": "2026-01-01",
+              "type": "string"
+            },
+            {
+              "id": "camp1",
+              "name": "campaigns",
+              "value": "283376:701Tm00000az9RSIAY,289875:701Tm00000dllI0IAI",
+              "type": "string"
+            },
+            {
+              "id": "reg1",
+              "name": "template_region",
+              "value": "57155:UKI,57158:UKI,57161:UKI",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5d7643e0-1bd7-4fde-a9ac-b7dcb919804d",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/email-templates?fields=id,name,campaignId&limit=1000",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "256e823d-e2ce-478f-abf2-e117de118a45",
+      "name": "AE: Email templates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per automated-workflow campaign: the Account Engagement campaign id and the Salesforce\n// campaign it is synced with (bridge confirmed by probe 1, 24 Sep 2026).\nconst cfg = $('Config').first().json;\nreturn String(cfg.campaigns).split(',').map((pair) => {\n  const [ae, sf] = pair.split(':').map((s) => s.trim());\n  return { json: { ae_campaign_id: Number(ae), campaign_key: sf } };\n});\n"
+      },
+      "id": "722fcac0-764f-43c3-ab92-9e20a237d3e6",
+      "name": "Campaign items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/visitorActivity/version/4/do/query?format=json&campaign_id={{ $json.ae_campaign_id }}&type=6&created_after={{ $('Config').first().json.history_start }}&limit=1",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          }
+        }
+      },
+      "id": "240ff443-973d-4e47-9fcd-42143ef5f1a7",
+      "name": "AE: Count sends",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn each campaign's send count into page requests (200 rows per page, the v4 maximum).\n// Pages are addressed by offset over a stable sort (id ascending), so every send is read once.\nconst camps = $('Campaign items').all().map((i) => i.json);\nconst counts = $input.all();\nconst out = [];\ncamps.forEach((c, idx) => {\n  const r = counts[idx]?.json || {};\n  const total = Number(r.body?.result?.total_results);\n  if (r.statusCode !== 200 || !Number.isFinite(total)) {\n    throw new Error(`Send count failed for AE campaign ${c.ae_campaign_id}: ${r.statusCode} ${JSON.stringify(r.body || {}).slice(0, 200)}`);\n  }\n  console.log(`AE campaign ${c.ae_campaign_id}: ${total} send activities since the history start`);\n  for (let offset = 0; offset < total; offset += 200) out.push({ json: { ...c, offset, expected_total: total } });\n});\nreturn out;\n"
+      },
+      "id": "ed809707-e5f8-4bf1-96da-ad6c03d0485d",
+      "name": "Make pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/visitorActivity/version/4/do/query?format=json&campaign_id={{ $json.ae_campaign_id }}&type=6&created_after={{ $('Config').first().json.history_start }}&sort_by=id&sort_order=ascending&limit=200&offset={{ $json.offset }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 900
+            }
+          }
+        }
+      },
+      "id": "9f01b6b0-9350-4abc-8295-7fafbac02274",
+      "name": "AE: Send activities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1320,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect the distinct list emails behind the sends. An automated (Engagement Studio) step sends in\n// batches, and each batch is one list email with its own statistics — the same statistics object\n// the list-email feed reads. Pairing is by index (pairedItem is unreliable after a fan-out).\nconst pages = $('Make pages').all().map((i) => i.json);\nconst responses = $input.all();\nconst byId = new Map();\nconst seen = {}; const failed = [];\nresponses.forEach((item, idx) => {\n  const p = pages[idx]; const r = item.json || {};\n  if (r.statusCode !== 200 || !r.body?.result) { failed.push({ campaign: p?.ae_campaign_id, offset: p?.offset, status: r.statusCode }); return; }\n  let va = r.body.result.visitor_activity || [];\n  if (!Array.isArray(va)) va = [va];\n  seen[p.ae_campaign_id] = (seen[p.ae_campaign_id] || 0) + va.length;\n  for (const a of va) {\n    if (!a.list_email_id) continue;\n    const id = String(a.list_email_id);\n    const cur = byId.get(id) || { list_email_id: id, ae_campaign_id: p.ae_campaign_id, campaign_key: p.campaign_key,\n      email_template_id: a.email_template_id != null ? Number(a.email_template_id) : null, subject: a.details || null,\n      first_sent: a.created_at, sends_seen: 0 };\n    cur.sends_seen += 1;\n    if (a.created_at && a.created_at < cur.first_sent) cur.first_sent = a.created_at;\n    byId.set(id, cur);\n  }\n});\n// A missing page would silently drop list emails — and with them real sends and opens. Stop instead.\nif (failed.length) throw new Error(`${failed.length} activity page(s) failed, nothing written: ${JSON.stringify(failed.slice(0, 5))}`);\nfor (const p of $('Make pages').all().map((i) => i.json).filter((p, i, a) => a.findIndex((q) => q.ae_campaign_id === p.ae_campaign_id) === i)) {\n  const got = seen[p.ae_campaign_id] || 0;\n  console.log(`AE campaign ${p.ae_campaign_id}: read ${got} of ${p.expected_total} send activities`);\n  if (got < p.expected_total * 0.98) throw new Error(`Read only ${got} of ${p.expected_total} sends for campaign ${p.ae_campaign_id} — paging incomplete, nothing written.`);\n}\nconst list = [...byId.values()];\nconsole.log(`${list.length} distinct list emails across ${Object.keys(seen).length} campaigns`);\nif (!list.length) throw new Error('No list emails found in the send activity — check the campaign ids.');\nreturn list.map((json) => ({ json }));\n"
+      },
+      "id": "29e71cf3-faba-4731-98a5-d5af2f454015",
+      "name": "Distinct list emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/email/version/4/do/stats/id/{{ $json.list_email_id }}?format=json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 900
+            }
+          }
+        }
+      },
+      "id": "86b0c290-4be8-43f6-9ba3-0e925f91d935",
+      "name": "AE: List email stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1760,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "oAuth2Api": {
+          "id": "7n7suwypn0aYwsLy",
+          "name": "salesforce oauth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build fact_ae_email rows — same shape as the list-email feed, so the Email page reads them unchanged.\nconst cfg = $('Config').first().json;\nconst snapshot_date = cfg.snapshot_date;\nconst emails = $('Distinct list emails').all().map((i) => i.json);\nconst responses = $input.all();\n// Template names carry the region (\"2026 - NL - …\", \"2026 - UKI - …\", \"2026 - BeLux - …\"), which is\n// how the Email page splits sends by region. The three original E7 templates have no region token;\n// the E7 programme runs only in UKI and NL, and NL has its own templates, so those three are UKI.\nconst tplName = {};\nfor (const p of $('AE: Email templates').all()) for (const t of (p.json.body?.values || [])) tplName[Number(t.id)] = t.name;\nconst extraRegion = {};\nString(cfg.template_region || '').split(',').filter(Boolean).forEach((pair) => { const [id, rg] = pair.split(':'); extraRegion[Number(id)] = rg.trim(); });\nconst n = (v) => (v === undefined || v === null || v === '' ? 0 : Number(v) || 0);\nconst rows = [], failures = [];\nresponses.forEach((item, idx) => {\n  const e = emails[idx]; if (!e) return;\n  const r = item.json || {}; const s = r.body?.stats;\n  if (r.statusCode !== 200 || !s) { failures.push({ id: e.list_email_id, status: r.statusCode, error: JSON.stringify(r.body || {}).slice(0, 160) }); return; }\n  let name = tplName[e.email_template_id] || e.subject || `Automated email ${e.list_email_id}`;\n  if (extraRegion[e.email_template_id]) name = `${name} (${extraRegion[e.email_template_id]})`;\n  rows.push({\n    ae_email_id: e.list_email_id,\n    email_name: name,\n    sent_at: e.first_sent ? String(e.first_sent).replace(' ', 'T') : null,\n    is_list_email: false,          // an automated workflow send, not a one-off list email\n    snapshot_date,\n    region_code: null,\n    campaign_key: e.campaign_key,\n    ae_campaign_id: String(e.ae_campaign_id),\n    is_operational: false,\n    sent: n(s.sent), delivered: n(s.delivered), hard_bounces: n(s.hard_bounced), soft_bounces: n(s.soft_bounced),\n    unique_opens: n(s.unique_opens), total_opens: n(s.opens), unique_clicks: n(s.unique_clicks),\n    total_clicks: n(s.total_clicks), spam_complaints: n(s.spam_complaints), opt_outs: n(s.opt_outs),\n  });\n});\nif (failures.length) console.log(`Stats FAILED for ${failures.length} of ${emails.length} list emails (not written): ${JSON.stringify(failures.slice(0, 5))}`);\nif (!rows.length) throw new Error('No stats rows built — every stats call failed. First: ' + JSON.stringify(failures[0] || {}));\n// Reconcile: the statistics' \"sent\" should add up to the send activities counted per campaign.\nconst byCamp = {};\nfor (const r of rows) byCamp[r.ae_campaign_id] = (byCamp[r.ae_campaign_id] || 0) + r.sent;\nconsole.log('Sent per campaign from statistics: ' + JSON.stringify(byCamp) + ' — compare with the send-activity counts logged above.');\nreturn rows.map((json) => ({ json }));\n"
+      },
+      "id": "1a9870a0-395e-4e4b-add2-938384269dd8",
+      "name": "Build rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fact_ae_email\n  (ae_email_id, email_name, sent_at, is_list_email, snapshot_date, region_id, campaign_key,\n   ae_campaign_id, is_operational,\n   sent, delivered, hard_bounces, soft_bounces, unique_opens, total_opens, unique_clicks,\n   total_clicks, spam_complaints, opt_outs)\nVALUES (\n  $1, $2, $3, $4, $5,\n  (SELECT region_id FROM dim_region WHERE region_code = $6),\n  -- campaign_key arrives pre-resolved from AE's salesforceId (15→18 converted). Validate it against\n  -- dim_campaign rather than trusting it blind — a dangling key would silently break the view join.\n  -- Fallback: the original pardot_campaign_id route, in case Salesforce's field ever populates.\n  COALESCE(\n    (SELECT campaign_key FROM dim_campaign WHERE campaign_key = $7 AND is_current LIMIT 1),\n    (SELECT campaign_key FROM dim_campaign WHERE pardot_campaign_id = $8 AND is_current LIMIT 1)\n  ),\n  $8, $9,\n  $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)\nON CONFLICT (ae_email_id, snapshot_date) DO UPDATE SET\n  email_name = EXCLUDED.email_name,\n  sent_at = EXCLUDED.sent_at,\n  is_list_email = EXCLUDED.is_list_email,\n  region_id = EXCLUDED.region_id,\n  campaign_key = EXCLUDED.campaign_key,\n  ae_campaign_id = EXCLUDED.ae_campaign_id,\n  is_operational = EXCLUDED.is_operational,\n  sent = EXCLUDED.sent,\n  delivered = EXCLUDED.delivered,\n  hard_bounces = EXCLUDED.hard_bounces,\n  soft_bounces = EXCLUDED.soft_bounces,\n  unique_opens = EXCLUDED.unique_opens,\n  total_opens = EXCLUDED.total_opens,\n  unique_clicks = EXCLUDED.unique_clicks,\n  total_clicks = EXCLUDED.total_clicks,\n  spam_complaints = EXCLUDED.spam_complaints,\n  opt_outs = EXCLUDED.opt_outs,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.ae_email_id, $json.email_name, $json.sent_at, $json.is_list_email, $json.snapshot_date, $json.region_code, $json.campaign_key, $json.ae_campaign_id, $json.is_operational, $json.sent, $json.delivered, $json.hard_bounces, $json.soft_bounces, $json.unique_opens, $json.total_opens, $json.unique_clicks, $json.total_clicks, $json.spam_complaints, $json.opt_outs] }}"
+        }
+      },
+      "id": "051cc738-60e7-43b5-a108-1d3d9f5e9294",
+      "name": "Upsert fact_ae_email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2200,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "AE: Email templates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Email templates": {
+      "main": [
+        [
+          {
+            "node": "Campaign items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Campaign items": {
+      "main": [
+        [
+          {
+            "node": "AE: Count sends",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Count sends": {
+      "main": [
+        [
+          {
+            "node": "Make pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make pages": {
+      "main": [
+        [
+          {
+            "node": "AE: Send activities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Send activities": {
+      "main": [
+        [
+          {
+            "node": "Distinct list emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Distinct list emails": {
+      "main": [
+        [
+          {
+            "node": "AE: List email stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List email stats": {
+      "main": [
+        [
+          {
+            "node": "Build rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_ae_email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

@@ -1,0 +1,347 @@
+{
+  "name": "pardot_email_ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Account Engagement (Pardot) \u2192 fact_ae_email  [probe-confirmed 6 Aug 2026]\n\nReal per-email engagement (delivered / opens / clicks / opt-outs / bounces) for the Email page.\nReplaces `fact_email_engagement`, which holds email *sends* only and is empty for 2026.\n\n**Two calls per run, because the counters are not on the email object.** Probed all five plausible\nendpoints: the v5 email object exposes no counters at all, `v5/objects/list-email-stats` 404s, and\nthe counters live on the **legacy v4** `email/version/4/do/stats/id/{id}` endpoint \u2014 one call per\nemail. So: `list-emails` (v5) for the catalogue \u2192 `do/stats` (v4) per email for the numbers.\n\n\u26a0\ufe0f **v4 is a legacy API generation.** It is the only route to these counters today, but Salesforce\nhas been retiring older Pardot API versions, so if this workflow starts 404ing, that is the first\nthing to check \u2014 not our code.\n\n\u26a0\ufe0f **RATE LIMITS ARE REAL.** AE returned `429 concurrent request limit` when the probe fired ~35\nrequests at once (n8n's HTTP node sends all input items concurrently by default). Both HTTP nodes\nhere are therefore throttled to **1 request / 1.5s with 3 retries**. Do not remove that batching to\nspeed the run up \u2014 it will silently lose emails to 429s.\n\nSETUP:\n1. Apply `supabase/migrations/20260724000000_pardot_ae_email_engagement.sql` (column set is\n   confirmed against the live API; it also REVOKEs anon, which Supabase auto-grants).\n2. **Config** \u2192 `0Uv\u2026` Business Unit ID.\n3. Both `AE:` nodes \u2192 the Salesforce OAuth2 credential. Upsert node \u2192 the CWSI Postgres credential.\n\nCAMPAIGN LINK (settled by probe 4, 10 Aug): the AE **campaign** object carries `salesforceId` \u2014\nthe Salesforce campaign it syncs with. That is the live end of the bridge: Salesforce's own\n`pi__Pardot_Campaign_Id__c` is NULL on all 514 campaigns (CWSI's campaigns originate in SF and sync\noutward). So this workflow now ALSO pulls the AE campaign catalogue (`AE: Get Campaigns`), maps\npardot id \u2192 salesforceId (15\u219218-char converted), and writes `campaign_key` directly \u2014 validated\nagainst dim_campaign so a dangling id can never silently break the view join. Coverage is logged\nper run: how many AE campaigns are synced, and how many emails resolved. Unresolved emails keep\ntheir `ae_campaign_id` and stay reportable per-email.\n\n2026 SCOPE: `Filter to 2026 + Explode` drops pre-2026 sends (AE holds history back to 2023 and the\ndefault page is oldest-first). It also THROWS if AE signals more pages than we read, rather than\nsilently ingesting a partial catalogue.",
+        "height": 460,
+        "width": 560
+      },
+      "id": "sticky-aei-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 5
+            }
+          ]
+        }
+      },
+      "id": "sched-aei-0001",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -160,
+        120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-aei-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "bu1",
+              "name": "business_unit_id",
+              "value": "0Uv_REPLACE_WITH_BUSINESS_UNIT_ID",
+              "type": "string"
+            },
+            {
+              "id": "snap1",
+              "name": "snapshot_date",
+              "value": "={{ $now.toFormat('yyyy-MM-dd') }}",
+              "type": "string"
+            },
+            {
+              "id": "hist1",
+              "name": "history_start",
+              "value": "2026-01-01",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "config-aei-0001",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        80,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/v5/objects/list-emails?fields=id,name,sentAt,campaignId,isSent,operationalEmail&orderBy=sentAt%20desc&limit=1000",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-aei-0001",
+      "name": "AE: List Emails",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        300,
+        120
+      ],
+      "notes": "v5 catalogue, NEWEST FIRST (orderBy=sentAt desc \u2014 the only ordering AE accepts). Single request at max page size (1000) \u2014 no n8n pagination, for the same nextPageToken-must-travel-alone reason as AE: Get Campaigns. With 1000 newest-first rows this covers ~years of sends; the Filter node throws if a nextPageToken is present while the oldest returned row is still inside our window (i.e. in-scope emails could actually be missing), and ignores the token when everything beyond it is pre-2026 anyway.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "url": "=https://pi.pardot.com/api/email/version/4/do/stats/id/{{ $json.id }}?format=json",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-aei-0002",
+      "name": "AE: Email Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1280,
+        300
+      ],
+      "notes": "Legacy v4 stats endpoint \u2014 the ONLY route to the counters (v5 object has none, v5 list-email-stats 404s). One call per email, throttled to 1/1.5s because AE 429s on concurrent requests. neverError is on so a failed email is skipped loudly in Build AE Email Rows rather than written as zeros.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build fact_ae_email rows by pairing each email with its v4 stats response BY INDEX.\n// Index, not pairedItem: n8n's pairedItem is unreliable once a node fans out (same lesson as the\n// GoToWebinar registrant mapping). The stats node preserves input order, so index is exact.\nconst cfg = $('Config').first().json;\nconst snapshot_date = cfg.snapshot_date;\nconst emails = $('Filter to 2026 + Explode').all().map((i) => i.json);\nconst responses = $input.all();\n\n\n// ---- AE\u2192Salesforce campaign bridge (probe 4, 2026-08-10) ----\n// The AE campaign object carries `salesforceId` \u2014 the Salesforce campaign it is synced with.\n// This is the ONLY live end of the link: Salesforce's own pi__Pardot_Campaign_Id__c is NULL on\n// all 514 campaigns (CWSI's campaigns originate in SF and sync outward, which leaves it blank).\n// Salesforce ids from connectors are often 15-char case-sensitive; our campaign_key values are\n// 18-char SOQL ids \u2014 so convert 15\u219218 with the standard suffix algorithm rather than string-match.\nconst to18 = (id) => {\n  if (!id || id.length !== 15) return id || null;\n  const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';\n  let out = id;\n  for (let block = 0; block < 3; block++) {\n    let mask = 0;\n    for (let i = 0; i < 5; i++) {\n      const ch = id.charAt(block * 5 + i);\n      if (ch >= 'A' && ch <= 'Z') mask |= 1 << i;\n    }\n    out += ALPHA.charAt(mask);\n  }\n  return out;\n};\nconst campPages = $('AE: Get Campaigns').all();\nlet campToken = false;\nconst aeCampaigns = campPages.flatMap((p) => {\n  const b = (p.json && p.json.body) || p.json || {};\n  if (b.nextPageToken) campToken = true;\n  return b.values || b.data || [];\n});\n// One page of 1000 (see the node note for why AE's token can't be followed by n8n pagination).\n// A truncated BRIDGE is worse than a failed run \u2014 emails would quietly load campaign-less and the\n// page would under-group without anyone noticing \u2014 so this throws rather than proceeding.\nif (campToken) {\n  throw new Error(\n    `AE campaign catalogue exceeds ${aeCampaigns.length} rows (nextPageToken present) \u2014 the ` +\n    `pardot\u2192Salesforce bridge would be PARTIAL. Needs a token-following loop (token sent alone).`);\n}\nconst sfByPardot = {};\nlet synced = 0;\naeCampaigns.forEach((c) => {\n  if (c.salesforceId) { sfByPardot[String(c.id)] = to18(String(c.salesforceId)); synced++; }\n});\nconsole.log(`AE campaign catalogue: ${aeCampaigns.length} campaigns across ${campPages.length} page(s); ` +\n            `${synced} carry a salesforceId (${aeCampaigns.length - synced} AE-only/unsynced).`);\n\nconst n = (v) => (v === undefined || v === null || v === '' ? 0 : Number(v) || 0);\nconst rows = [], failures = [];\n\nresponses.forEach((item, idx) => {\n  const e = emails[idx];\n  if (!e) return;\n  const r = item.json || {};\n  const body = r.body || {};\n  // neverError is on, so a 429/404 arrives here as data. Skip it loudly rather than writing zeros \u2014\n  // a zeroed row is indistinguishable from a real email that got no engagement.\n  if (r.statusCode !== 200 || !body.stats) {\n    failures.push({ id: e.id, name: e.name, status: r.statusCode,\n                    error: JSON.stringify(body.err || body.errors || body).slice(0, 160) });\n    return;\n  }\n  const s = body.stats;\n  rows.push({\n    ae_email_id:     String(e.id),\n    email_name:      e.name || null,\n    sent_at:         e.sentAt || null,\n    // Everything from list-emails IS a list (batch) email \u2014 the v5 one-to-one emails are a\n    // different object we don't read.\n    is_list_email:   true,\n    snapshot_date,\n    region_code:     null,   // AE stats are per-email, not per-region; resolved via the campaign\n    // AE gives a PARDOT campaign id; resolve it to the Salesforce campaign through the AE\n    // catalogue's salesforceId (15\u219218 converted above). The raw Pardot id is kept regardless,\n    // so an unresolved link can be re-derived later without re-hitting the API.\n    campaign_key:    sfByPardot[String(e.campaignId)] || null,\n    ae_campaign_id:  e.campaignId != null ? String(e.campaignId) : null,\n    // Operational = transactional, not a marketing send. Flagged, not dropped: the raw feed stays\n    // complete and the Email page decides whether to exclude them.\n    is_operational:  e.operationalEmail ?? e.isOperational ?? null,\n    // ---- v4 do/stats field names, confirmed against the live response ----\n    sent:            n(s.sent),\n    delivered:       n(s.delivered),\n    hard_bounces:    n(s.hard_bounced),\n    soft_bounces:    n(s.soft_bounced),\n    unique_opens:    n(s.unique_opens),\n    total_opens:     n(s.opens),          // AE calls the raw pixel count `opens`\n    unique_clicks:   n(s.unique_clicks),\n    total_clicks:    n(s.total_clicks),\n    spam_complaints: n(s.spam_complaints),\n    opt_outs:        n(s.opt_outs),       // AE's single opt-out counter = the unsubscribe count\n  });\n});\n\n// Cross-check AE against itself: sent should equal delivered + both bounce types. Flag rather than\n// throw \u2014 one odd email shouldn't block a run \u2014 but never let it pass unnoticed.\nconst inconsistent = rows.filter((r) => r.delivered + r.soft_bounces + r.hard_bounces !== r.sent);\nif (inconsistent.length) {\n  console.log('AE arithmetic mismatch (delivered+bounces != sent) on ' + inconsistent.length +\n              ' of ' + rows.length + ' emails: ' + inconsistent.slice(0, 5).map((r) => r.ae_email_id).join(', '));\n}\nif (failures.length) {\n  console.log('Stats call FAILED for ' + failures.length + ' of ' + responses.length +\n              ' emails (not written): ' + JSON.stringify(failures.slice(0, 5)));\n}\nif (rows.length === 0) {\n  throw new Error('No stats rows built \u2014 every stats call failed. First: ' + JSON.stringify(failures[0] || {}));\n}\nconst resolved = rows.filter((r) => r.campaign_key).length;\nconsole.log(`Campaign link: ${resolved} of ${rows.length} emails resolved to a Salesforce campaign ` +\n            `via AE salesforceId; ${rows.length - resolved} unresolved (AE campaign not synced to SF).`);\nreturn rows.map((json) => ({ json }));"
+      },
+      "id": "code-aei-0001",
+      "name": "Build AE Email Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO fact_ae_email\n  (ae_email_id, email_name, sent_at, is_list_email, snapshot_date, region_id, campaign_key,\n   ae_campaign_id, is_operational,\n   sent, delivered, hard_bounces, soft_bounces, unique_opens, total_opens, unique_clicks,\n   total_clicks, spam_complaints, opt_outs)\nVALUES (\n  $1, $2, $3, $4, $5,\n  (SELECT region_id FROM dim_region WHERE region_code = $6),\n  -- campaign_key arrives pre-resolved from AE's salesforceId (15\u219218 converted). Validate it against\n  -- dim_campaign rather than trusting it blind \u2014 a dangling key would silently break the view join.\n  -- Fallback: the original pardot_campaign_id route, in case Salesforce's field ever populates.\n  COALESCE(\n    (SELECT campaign_key FROM dim_campaign WHERE campaign_key = $7 AND is_current LIMIT 1),\n    (SELECT campaign_key FROM dim_campaign WHERE pardot_campaign_id = $8 AND is_current LIMIT 1)\n  ),\n  $8, $9,\n  $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)\nON CONFLICT (ae_email_id, snapshot_date) DO UPDATE SET\n  email_name = EXCLUDED.email_name,\n  sent_at = EXCLUDED.sent_at,\n  is_list_email = EXCLUDED.is_list_email,\n  region_id = EXCLUDED.region_id,\n  campaign_key = EXCLUDED.campaign_key,\n  ae_campaign_id = EXCLUDED.ae_campaign_id,\n  is_operational = EXCLUDED.is_operational,\n  sent = EXCLUDED.sent,\n  delivered = EXCLUDED.delivered,\n  hard_bounces = EXCLUDED.hard_bounces,\n  soft_bounces = EXCLUDED.soft_bounces,\n  unique_opens = EXCLUDED.unique_opens,\n  total_opens = EXCLUDED.total_opens,\n  unique_clicks = EXCLUDED.unique_clicks,\n  total_clicks = EXCLUDED.total_clicks,\n  spam_complaints = EXCLUDED.spam_complaints,\n  opt_outs = EXCLUDED.opt_outs,\n  loaded_at = now();",
+        "options": {
+          "queryBatching": "independently",
+          "queryReplacement": "={{ [$json.ae_email_id, $json.email_name, $json.sent_at, $json.is_list_email, $json.snapshot_date, $json.region_code, $json.campaign_key, $json.ae_campaign_id, $json.is_operational, $json.sent, $json.delivered, $json.hard_bounces, $json.soft_bounces, $json.unique_opens, $json.total_opens, $json.unique_clicks, $json.total_clicks, $json.spam_complaints, $json.opt_outs] }}"
+        }
+      },
+      "id": "pg-aei-0001",
+      "name": "Upsert fact_ae_email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1720,
+        300
+      ],
+      "notes": "queryReplacement MUST be an array (commas inside values corrupt a joined string). $6 = region_code, resolved to region_id in the subquery."
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per email, in scope only. Three independent filters, each for a reason found in the API:\n//\n// 1. sentAt >= history_start \u2014 AE holds sends back to 2023 (the dashboard is 2026-only). We page\n//    newest-first, so this trims the tail of the last page rather than scanning history.\n// 2. sentAt <= today \u2014 AE returns FUTURE-DATED sends. The newest email in the account when this was\n//    built was \"NL - The Governance Gap \u2026 Reminder 2\" dated 2026-09-17, six weeks ahead of the run\n//    date: scheduled emails carry their scheduled date in `sentAt`. Ingesting them would add rows\n//    with zero engagement (nothing has been sent yet) and silently drag every open and click rate\n//    down \u2014 a wrong number that looks like a real one.\n// 3. isSent \u2014 the same problem from AE's own side. Belt and braces: a scheduled or paused email can\n//    sit at a past date too.\nconst cfg = $('Config').first().json;\nconst start = cfg.history_start;\nconst today = cfg.snapshot_date;\n\nconst pages = $input.all();\nlet sawToken = false;\nconst emails = pages.flatMap((p) => {\n  const body = (p.json && p.json.body) || p.json || {};\n  if (body.nextPageToken) sawToken = true;\n  return body.values || body.data || [];\n});\nif (emails.length === 0) {\n  throw new Error('AE returned 0 emails \u2014 check the Business Unit ID, the pardot_api scope, and that the user is an AE user.');\n}\n// Truncation guard. We fetch ONE page of 1000, newest-first (AE requires nextPageToken to travel\n// alone, so n8n's re-send-the-params pagination 400s \u2014 the token cannot be followed from here).\n// A leftover token only matters if the OLDEST row we did get is still inside our window: then\n// in-scope emails genuinely sit beyond the cut and the run would be partial. If the oldest row is\n// already pre-window, everything beyond the token is older still \u2014 safe to ignore.\nconst oldestSeen = emails[emails.length - 1] && emails[emails.length - 1].sentAt;\nif (sawToken && oldestSeen && oldestSeen >= $('Config').first().json.history_start) {\n  throw new Error(\n    `AE has more than ${emails.length} emails and the oldest fetched (${oldestSeen}) is still inside ` +\n    `our reporting window \u2014 the catalogue would be PARTIAL. The 1000-row single page no longer covers ` +\n    `the window; the fetch needs a real token-following loop (token must be sent alone per AE v5).`);\n}\n\n// De-dupe across pages: a cursor walk can repeat a row if sends land mid-run.\nconst seen = new Set();\nconst unique = emails.filter((e) => (seen.has(String(e.id)) ? false : seen.add(String(e.id))));\n\nconst future = unique.filter((e) => (e.sentAt || '') > today);\nconst unsent = unique.filter((e) => e.isSent === false);\nconst inScope = unique.filter((e) =>\n  (e.sentAt || '') >= start && (e.sentAt || '') <= today && e.isSent !== false);\n\n// State what was dropped and why. A silent filter is how a total quietly stops reconciling.\nconsole.log(`AE catalogue: ${pages.length} page(s), ${unique.length} unique emails. ` +\n            `In scope (sent, ${start}..${today}): ${inScope.length}. ` +\n            `Dropped: ${future.length} future-dated/scheduled, ${unsent.length} not yet sent, ` +\n            `${unique.length - inScope.length - future.length - unsent.length} before ${start}.`);\n\nif (inScope.length === 0) {\n  const dates = unique.map((e) => e.sentAt).filter(Boolean).sort();\n  throw new Error(\n    `AE returned ${unique.length} emails but NONE were sent between ${start} and ${today} ` +\n    `(range seen: ${dates[0]} .. ${dates[dates.length - 1]}; ${future.length} are future-dated). ` +\n    `Either this business unit has no 2026 sends yet, or paging stopped early \u2014 check the log above.`);\n}\nreturn inScope.map((json) => ({ json }));"
+      },
+      "id": "code-ae-explode",
+      "name": "Filter to 2026 + Explode",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://pi.pardot.com/api/v5/objects/campaigns?fields=id,name,salesforceId&limit=1000",
+        "authentication": "predefinedCredentialType",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Pardot-Business-Unit-Id",
+              "value": "={{ $('Config').first().json.business_unit_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "fullResponse": true
+            }
+          }
+        },
+        "nodeCredentialType": "salesforceOAuth2Api"
+      },
+      "id": "http-ae-campaigns",
+      "name": "AE: Get Campaigns",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "notes": "AE\u2192SF campaign bridge (probe 4): the AE campaign object carries `salesforceId`. Single request at AE's max page size (1000) \u2014 deliberately NO n8n pagination: AE v5 requires `nextPageToken` to be sent ALONE (it 400s when combined with orderBy/limit/filters), and n8n's pagination mode re-sends the original query params every page. If the org ever exceeds 1000 AE campaigns, the Build node throws rather than silently truncating the bridge. Wired IN-LINE before AE: List Emails (not as a parallel branch): n8n only allows $('AE: Get Campaigns') in a downstream expression when there is a connection path to it. Its single output item feeds List Emails, which runs once and ignores the input payload.",
+      "position": [
+        840,
+        140
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "AE: Get Campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: List Emails": {
+      "main": [
+        [
+          {
+            "node": "Filter to 2026 + Explode",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build AE Email Rows": {
+      "main": [
+        [
+          {
+            "node": "Upsert fact_ae_email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter to 2026 + Explode": {
+      "main": [
+        [
+          {
+            "node": "AE: Email Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Email Stats": {
+      "main": [
+        [
+          {
+            "node": "Build AE Email Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AE: Get Campaigns": {
+      "main": [
+        [
+          {
+            "node": "AE: List Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

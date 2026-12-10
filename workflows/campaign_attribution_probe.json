@@ -1,0 +1,219 @@
+{
+  "name": "campaign_attribution_probe",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Why do some campaigns show 0 opportunities? (campaign attribution reach)\n\nReported: the 18.06.2026 \"Innovating with Agent 365 in the Public Sector\" webinar has **139 responders,\n8 SQLs and 0 opportunities** on the dashboard; the \"Becoming Frontier\" whitepaper has 28 responders,\n17 SQLs and 0 opportunities. Robin also expected ~10 opportunities on the 22.04.2026 UK Protect Data\nevent — those 10 ARE in the warehouse (that case turned out to be a reporting-window problem, now\nfixed), which is why this probe exists to test the OTHER candidate.\n\n### What we ingest today\n`salesforce_ingestion.json` reads `Opportunity WHERE CampaignId != null`. `Opportunity.CampaignId` is\nthe **Primary Campaign Source** — ONE campaign per deal. So a webinar that genuinely contributed to a\ndeal whose primary source is a different campaign contributes **nothing** to our figures. This probe\nmeasures how much is being lost that way, before we change the ingestion.\n\n### It answers four questions\n1. **SF's own rollup** — `Campaign.NumberOfOpportunities` / `AmountAllOpportunities` per campaign, so we\n   can compare against what the dashboard shows and against what a user sees on the campaign record.\n2. **Primary-source opps** — what we currently ingest, per campaign.\n3. **Campaign Influence** — is the `CampaignInfluence` object enabled and populated? (If Customizable\n   Campaign Influence is off, that node fails softly and the verdict says so.)\n4. **Contact-role reach** — opportunities whose CONTACT is a member of the campaign but whose primary\n   source is a different campaign (or none). This works whether or not Campaign Influence is enabled,\n   and is the honest upper bound on what multi-touch attribution would add.\n\n### RUN\nExecute workflow → open **Summarize**:\n- `verdict` names which mechanism is losing the credit.\n- `per_campaign[]` gives, per named campaign: `sf_rollup_opps`, `primary_source_opps`,\n  `influence_rows`, `contact_role_opps_other_campaign` + the € values.\n- `recommendation` is the ingestion change to make.\n\nRead-only — no writes, no Postgres. Same Salesforce credential as `salesforce_ingestion`.",
+        "height": 720,
+        "width": 520
+      },
+      "id": "sticky-attr-0001",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "manual-attr-0001",
+      "name": "Execute workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        300,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT Id, Name, Type, StartDate, NumberOfResponses, NumberOfLeads, NumberOfContacts, NumberOfOpportunities, NumberOfWonOpportunities, AmountAllOpportunities, AmountWonOpportunities FROM Campaign WHERE Id IN ('701Tm00000a9FhTIAU','701Tm00000c9ygeIAA','701Si00000UOSYCIA5','701Si00000VBdQoIAL','701Tm00000chbPpIAI','701Si00000TlRLrIAN','701Tm00000Z6i5SIAR')"
+      },
+      "id": "sf-attr-campaigns",
+      "name": "SF: Named Campaigns (rollups)",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        520,
+        260
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT Id, CampaignId, Amount, CurrencyIsoCode, StageName, IsWon, IsClosed, CreatedDate, CloseDate FROM Opportunity WHERE CampaignId IN ('701Tm00000a9FhTIAU','701Tm00000c9ygeIAA','701Si00000UOSYCIA5','701Si00000VBdQoIAL','701Tm00000chbPpIAI','701Si00000TlRLrIAN','701Tm00000Z6i5SIAR')"
+      },
+      "id": "sf-attr-primary",
+      "name": "SF: Primary-Source Opps",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        740,
+        260
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT CampaignId, ContactId, LeadId, HasResponded, CreatedDate FROM CampaignMember WHERE CampaignId IN ('701Tm00000a9FhTIAU','701Tm00000c9ygeIAA','701Si00000UOSYCIA5','701Si00000VBdQoIAL','701Tm00000chbPpIAI','701Si00000TlRLrIAN','701Tm00000Z6i5SIAR')"
+      },
+      "id": "sf-attr-members",
+      "name": "SF: Campaign Members",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        960,
+        260
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT OpportunityId, ContactId, IsPrimary, Role, Opportunity.CampaignId, Opportunity.Amount, Opportunity.CurrencyIsoCode, Opportunity.StageName, Opportunity.IsWon, Opportunity.IsClosed, Opportunity.CreatedDate FROM OpportunityContactRole WHERE ContactId IN (SELECT ContactId FROM CampaignMember WHERE CampaignId IN ('701Tm00000a9FhTIAU','701Tm00000c9ygeIAA','701Si00000UOSYCIA5','701Si00000VBdQoIAL','701Tm00000chbPpIAI','701Si00000TlRLrIAN','701Tm00000Z6i5SIAR'))"
+      },
+      "id": "sf-attr-ocr",
+      "name": "SF: Contact Roles on Opps",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        260
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "SELECT CampaignId, OpportunityId, Influence, RevenueShare, ModelId FROM CampaignInfluence WHERE CampaignId IN ('701Tm00000a9FhTIAU','701Tm00000c9ygeIAA','701Si00000UOSYCIA5','701Si00000VBdQoIAL','701Tm00000chbPpIAI','701Si00000TlRLrIAN','701Tm00000Z6i5SIAR')"
+      },
+      "id": "sf-attr-influence",
+      "name": "SF: Campaign Influence",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        260
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "gYo3bnVMVQ4AEg16",
+          "name": "Salesforce account 2"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Measures how much campaign credit primary-campaign-only attribution is losing.\n//\n// We ingest Opportunity WHERE CampaignId != null — i.e. PRIMARY CAMPAIGN SOURCE, one\n// campaign per deal. Three named campaigns show responders + SQLs but zero opportunities\n// on the dashboard. For each named campaign this compares four counts:\n//   sf_rollup                      Campaign.NumberOfOpportunities (what a user sees in SF)\n//   primary_source                 what we ingest today\n//   influence_rows                 CampaignInfluence rows (blank/failed => not enabled)\n//   contact_role_other_campaign    opps whose CONTACT is a member of this campaign but whose\n//                                  primary source is a DIFFERENT campaign (or none) — the\n//                                  credit multi-touch attribution would add\n// A node that errors (object not enabled / semi-join not permitted) yields [] rather than\n// killing the run, and the verdict says which signal was unavailable.\n\nfunction rows(node) {\n  try { return $(node).all().map((i) => i.json).filter((j) => j && !j.error); } catch (e) { return []; }\n}\nconst amt = (v) => Number(v) || 0;\n\nconst campaigns = rows('SF: Named Campaigns (rollups)');\nconst primary = rows('SF: Primary-Source Opps');\nconst members = rows('SF: Campaign Members');\nconst ocr = rows('SF: Contact Roles on Opps');\nconst influence = rows('SF: Campaign Influence');\n\nconst ocrAvailable = ocr.length > 0;\nconst influenceAvailable = influence.length > 0;\n\n// contactId -> set of campaignIds it is a member of\nconst campaignContacts = {};\nfor (const m of members) {\n  if (!m.CampaignId || !m.ContactId) continue;\n  (campaignContacts[m.CampaignId] = campaignContacts[m.CampaignId] || new Set()).add(m.ContactId);\n}\n\nconst per_campaign = campaigns.map((c) => {\n  const mine = primary.filter((o) => o.CampaignId === c.Id);\n  const contacts = campaignContacts[c.Id] || new Set();\n\n  // Opportunities reachable through this campaign's members, deduped by opp id, split by\n  // whether we already credit them (primary source == this campaign) or not.\n  const reached = {};\n  for (const r of ocr) {\n    if (!contacts.has(r.ContactId)) continue;\n    const o = r.Opportunity || {};\n    reached[r.OpportunityId] = {\n      opp_id: r.OpportunityId,\n      primary_campaign: o.CampaignId || null,\n      amount: amt(o.Amount),\n      currency: o.CurrencyIsoCode || null,\n      stage: o.StageName || null,\n      is_won: !!o.IsWon,\n      created: o.CreatedDate || null,\n    };\n  }\n  const reachedList = Object.values(reached);\n  const extra = reachedList.filter((o) => o.primary_campaign !== c.Id);\n\n  return {\n    campaign_id: c.Id,\n    campaign_name: c.Name,\n    type: c.Type,\n    responders: Number(c.NumberOfResponses) || 0,\n    members_contacts: contacts.size,\n    sf_rollup_opps: Number(c.NumberOfOpportunities) || 0,\n    sf_rollup_amount: amt(c.AmountAllOpportunities),\n    primary_source_opps: mine.length,\n    primary_source_amount: mine.reduce((a, o) => a + amt(o.Amount), 0),\n    influence_rows: influence.filter((i) => i.CampaignId === c.Id).length,\n    contact_role_opps_total: reachedList.length,\n    contact_role_opps_other_campaign: extra.length,\n    contact_role_amount_other_campaign: extra.reduce((a, o) => a + o.amount, 0),\n    contact_role_examples_other_campaign: extra\n      .sort((a, b) => b.amount - a.amount)\n      .slice(0, 5)\n      .map((o) => ({ opp_id: o.opp_id, amount: o.amount, currency: o.currency, stage: o.stage, primary_campaign: o.primary_campaign, created: o.created })),\n  };\n});\n\n// Does SF's own rollup already disagree with primary-source? (It shouldn't — the rollup IS\n// primary-source based — so a mismatch means our ingestion is dropping rows for another\n// reason, e.g. a filter or a permissions gap, and that is the first thing to fix.)\nconst rollup_mismatch = per_campaign.filter((c) => c.sf_rollup_opps !== c.primary_source_opps);\nconst hidden = per_campaign.filter((c) => c.contact_role_opps_other_campaign > 0);\nconst zeroOpps = per_campaign.filter((c) => c.primary_source_opps === 0 && c.responders > 0);\n\nlet verdict;\nif (rollup_mismatch.length) {\n  verdict = 'INGESTION GAP FIRST — Salesforce\\'s own Campaign rollup disagrees with the opportunities we read for ' + rollup_mismatch.length + ' campaign(s). Fix that before adding any multi-touch model.';\n} else if (hidden.length) {\n  verdict = 'PRIMARY-CAMPAIGN-ONLY IS LOSING CREDIT — ' + hidden.length + ' campaign(s) have opportunities whose contact is a campaign member but whose primary source is another campaign. Multi-touch attribution would surface them.';\n} else if (!ocrAvailable) {\n  verdict = 'INCONCLUSIVE — the contact-role read returned nothing (object not permitted, semi-join blocked, or genuinely no contact roles). Check the node output before concluding anything.';\n} else if (zeroOpps.length) {\n  verdict = 'GENUINELY ZERO — the campaigns showing 0 opportunities have no opportunity attached by primary source AND none reachable through their members\\' contact roles. The dashboard is right and these campaigns really have not produced opportunities yet.';\n} else {\n  verdict = 'NO GAP FOUND — primary-source attribution matches Salesforce for every named campaign.';\n}\n\nconst recommendation = rollup_mismatch.length\n  ? 'Compare the mismatching campaigns row by row against Salesforce; the ingestion SOQL or the field-level permissions on Opportunity are dropping records.'\n  : hidden.length\n    ? (influenceAvailable\n        ? 'Customizable Campaign Influence IS populated — ingest CampaignInfluence (CampaignId, OpportunityId, Influence, RevenueShare) into a campaign_influence table and report influenced figures as a SECOND, clearly-labelled attribution basis alongside primary source. Do not silently replace primary source: every campaign touching a deal would then claim the same money, so the two bases must never be added together.'\n        : 'Campaign Influence is not enabled/populated in Salesforce, so the only route is contact-role based: ingest OpportunityContactRole + CampaignMember and derive influenced credit ourselves. Ask CWSI whether they would rather switch on Customizable Campaign Influence, which makes Salesforce the system of record for the split.')\n    : 'No ingestion change needed. Report back that the zero-opportunity campaigns are genuinely at zero, and keep the responder/SQL figures visible so the gap is legible.';\n\nreturn [{\n  json: {\n    verdict,\n    recommendation,\n    signals_available: { campaign_rollups: campaigns.length > 0, primary_source: true, contact_roles: ocrAvailable, campaign_influence: influenceAvailable },\n    totals: {\n      campaigns_probed: per_campaign.length,\n      campaigns_with_zero_primary_opps: zeroOpps.length,\n      campaigns_with_hidden_contact_role_opps: hidden.length,\n      hidden_amount_total: hidden.reduce((a, c) => a + c.contact_role_amount_other_campaign, 0),\n    },\n    rollup_mismatch,\n    per_campaign,\n  },\n}];"
+      },
+      "id": "code-attr-0001",
+      "name": "Summarize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1620,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "Execute workflow": {
+      "main": [
+        [
+          {
+            "node": "SF: Named Campaigns (rollups)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Named Campaigns (rollups)": {
+      "main": [
+        [
+          {
+            "node": "SF: Primary-Source Opps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Primary-Source Opps": {
+      "main": [
+        [
+          {
+            "node": "SF: Campaign Members",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Campaign Members": {
+      "main": [
+        [
+          {
+            "node": "SF: Contact Roles on Opps",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Contact Roles on Opps": {
+      "main": [
+        [
+          {
+            "node": "SF: Campaign Influence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Campaign Influence": {
+      "main": [
+        [
+          {
+            "node": "Summarize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

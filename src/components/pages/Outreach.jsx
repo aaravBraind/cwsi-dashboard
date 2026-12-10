@@ -1,6 +1,5 @@
 import { useState, Fragment } from 'react'
 import { Loading, ErrorState, EmptyState } from '../States'
-import QuarterPills from '../QuarterPills'
 import { useOutreach, useOutreachAttributedMeetings, useOutreachRunVsOngoing } from '../../hooks/useDashboardData'
 import { num, eur, isNA } from '../../data/format'
 import { outreachProduct } from '../../data/queries'
@@ -15,7 +14,9 @@ const regionLabel = (rc) => REGION_LABEL[rc] || rc || 'Unassigned'
 // layout. Engagement is live (lifetime snapshot); meetings are Outreach-sourced
 // and render explicit "pending" (Outreach meetings feed reads 0 — never fabricated).
 // SQL / pipeline were removed from this page (no Outreach↔Salesforce link).
-export default function Outreach() {
+// Rendered inside the Outbound Email page (OutboundEmail.jsx) as the Outreach.io source: the
+// history up to 1 Dec 2026, when CWSI moved outbound email to lemlist.
+export default function OutreachSection() {
   // Practice area is page-local (pillar lives only in this feed, not globally).
   const [workstream, setWorkstream] = useState(null) // OR2: Type of Outreach filter
   // Margot (20 Jul): this page is ONLY about the marketing workstreams (Historic Data
@@ -27,22 +28,12 @@ export default function Outreach() {
 
   return (
     <>
-      <div className="page-head">
-        <div>
-          <div className="page-title">Outreach<span className="accent">.io</span> — Sales Engagement</div>
-          <div className="page-sub">
-            Sales engagement · prospects, emails, replies and the meetings that followed · FY2026
-          </div>
-        </div>
-        <QuarterPills />
-      </div>
-
       <div className="callout" style={{ marginBottom: 18 }}>
         <div className="callout-icn">
           <svg className="icon icon-lg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
         </div>
         <div className="callout-body">
-          <strong>Channel scope:</strong> Outreach.io covers SDR-led sales engagement — multi-step
+          <strong>Channel scope:</strong> Outreach.io was CWSI's outbound tool until <strong>1 Dec 2026</strong> (lemlist since); nothing after that date is loaded. It covers SDR-led sales engagement — multi-step
           cadences with replies and meetings booked. Figures are a <strong>cumulative lifetime
           snapshot</strong> (not a daily trend); <strong>region</strong> scopes them. <strong>Meetings booked</strong>{' '}
           count only where the person <strong>replied to the outreach</strong> and met soon after; <strong>opportunities</strong>{' '}

@@ -1,0 +1,259 @@
+{
+  "name": "outreach_sync_states",
+  "nodes": [
+    {
+      "id": "ebfb7f6f-2169-4de7-b824-2224625f48d6",
+      "name": "Schedule: Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -896,
+        128
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "34d3c7e1-1a7d-4cdb-a2af-17761a27e3a0",
+      "name": "Load Sequence IDs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -656,
+        128
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id FROM outreach_sequence ORDER BY id;",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "id": "ceb7be9c-c71a-45c1-b5c9-427230627f4c",
+      "name": "Chunk Sequence IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        128
+      ],
+      "parameters": {
+        "jsCode": "\n// Outreach deprecated filtering on relationship ATTRIBUTES, so the only way to scope\n// sequenceStates to our sequences is filter[sequence][id] with an explicit id list.\n//\n// 24 Aug split: the ids come from the DATABASE (outreach_sequence), not from a sibling\n// Map Sequences node. That removes the /sequences fetch from this workflow entirely —\n// the single biggest payload it used to hold in memory — and makes this workflow\n// independent of the others.\n//\n// Chunked at 10: short URLs, small pages, and one sub-workflow call per chunk so n8n\n// only ever holds one chunk's worth of prospects at a time.\nconst CHUNK = 10;\nconst ids = $input.all().map((i) => i.json.id).filter(Boolean);\nif (!ids.length) {\n  throw new Error('Chunk Sequence IDs: outreach_sequence is empty — run outreach_sync_sequences first.');\n}\nconst out = [];\nfor (let i = 0; i < ids.length; i += CHUNK) {\n  out.push({ json: { ids: ids.slice(i, i + CHUNK).join(','), chunk: out.length + 1, chunks: Math.ceil(ids.length / CHUNK) } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "id": "3ab96af6-de54-4c5c-a6e5-2e1371cd5164",
+      "name": "Loop Sequence Chunks",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -224,
+        128
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "6a0630fe-0b91-45a8-975b-18c1a7869292",
+      "name": "Chunk Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        288
+      ],
+      "parameters": {
+        "jsCode": "// Parks the current chunk on a SINGLE-output node.\n// Nodes deeper in the loop body reference $('Chunk Context') instead of the\n// splitInBatches node, whose branch-1 run data disappears when a batch is empty.\nreturn [{ json: { ids: $json.ids, chunk: $json.chunk } }];\n"
+      }
+    },
+    {
+      "id": "70e5d1a0-fdc7-41d2-802e-2fea767ff80d",
+      "name": "Run Chunk (sub-workflow)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "position": [
+        224,
+        288
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "ldgih9063vaoLw70",
+          "mode": "id",
+          "cachedResultUrl": "/workflow/ldgih9063vaoLw70"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ids": "={{ $json.ids }}",
+            "chunk": "={{ $json.chunk }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ids",
+              "displayName": "ids",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "chunk",
+              "displayName": "chunk",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "0ba914fe-9bd6-4204-aa94-557fa7dae197",
+      "name": "Write data_quality_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "executeOnce": true,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Prune states Outreach no longer returns (added 8 Oct 2026). Outreach DELETES a state when a\n-- prospect is removed from a sequence, but the upsert never removes rows, so orphans built up\n-- (2,335 by 8 Oct) and inflated \"Prospects in cadence\". Only sequences refreshed in THIS run are\n-- pruned, so a chunk that failed (Run Chunk is continue-on-fail) never loses its rows.\nDELETE FROM outreach_sequence_state s\nWHERE s.loaded_at < now() - interval '3 hours'\n  AND s.sequence_id IN (SELECT DISTINCT sequence_id FROM outreach_sequence_state\n                        WHERE loaded_at >= now() - interval '3 hours');\n\n-- Written ONLY when the whole loop has finished, so its presence is the single\n-- reliable \"this sync completed\" signal. A partial run looks exactly like a stale feed.\nINSERT INTO data_quality_log (source, run_date, rows_in, rows_written, issues, issue_pct)\nSELECT 'outreach_states', CURRENT_DATE,\n       (SELECT count(*) FROM outreach_sequence),\n       (SELECT count(*) FROM outreach_sequence_state),\n       (SELECT count(*) FROM outreach_sequence)\n         - (SELECT count(DISTINCT sequence_id) FROM outreach_sequence_state),\n       0;",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "id": "060b80f5-2db8-432c-b870-510385fabb45",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -896,
+        352
+      ],
+      "parameters": {
+        "content": "## Outreach -> outreach_sequence_state + outreach_prospect  (05:00 daily)\n\nTHE HEAVY ONE. Everything else in the Outreach set is a single small call; this walks every\nsequence's assigned prospects (10,420 rows across 78 sequences so far, 121 to go).\n\nTwo-level split, which is what makes it survive:\n  1. This parent only ever holds ONE CHUNK of 10 sequence ids at a time.\n  2. The actual states + prospects fetch/upsert happens in the CHILD workflow\n     `outreach_states_chunk`, which returns ONE summary item per chunk. n8n retains every\n     node's output for every loop iteration, so doing this inline is what exhausted memory\n     in the old combined outreach_report_sync.\n\nMANUAL STEP AFTER IMPORT: open \"Run Chunk (sub-workflow)\" and set the workflow id to the\nimported `outreach_states_chunk`. It ships as REPLACE_WITH_CHILD_WORKFLOW_ID.\n\nSequence ids come from outreach_sequence -> run outreach_sync_sequences first. If that\ntable is empty this throws a clear error instead of silently writing nothing (the original\nfailure mode: a postgres node with no RETURNING emitted no fields, the chunker read $input,\ngot [], and the whole loop \"succeeded\" having done nothing).\n\nLoop wiring: output DONE (index 0) -> Write data_quality_log; output LOOP (index 1) ->\nChunk Context -> Run Chunk. Never reference the loop node itself from inside the loop body\n($('Loop').first() resolves to its FIRST run, and n8n drops trailing empty branches).\n\nScope: states are filtered createdAt >= 2026-01-01 (this feeds the 2026-only dashboard).\nThe all-time programme report is outreach_report_export, a separate workflow.\n\nCompletion check:\n  select (select count(distinct sequence_id) from outreach_sequence_state) seqs_with_state,\n         (select count(*) from outreach_sequence) seqs_total,\n         (select count(*) from data_quality_log\n            where source = 'outreach_states' and run_date = current_date) completed;",
+        "height": 720,
+        "width": 560
+      }
+    }
+  ],
+  "connections": {
+    "Schedule: Daily": {
+      "main": [
+        [
+          {
+            "node": "Load Sequence IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Sequence IDs": {
+      "main": [
+        [
+          {
+            "node": "Chunk Sequence IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk Sequence IDs": {
+      "main": [
+        [
+          {
+            "node": "Loop Sequence Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Sequence Chunks": {
+      "main": [
+        [
+          {
+            "node": "Write data_quality_log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chunk Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk Context": {
+      "main": [
+        [
+          {
+            "node": "Run Chunk (sub-workflow)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Chunk (sub-workflow)": {
+      "main": [
+        [
+          {
+            "node": "Loop Sequence Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}

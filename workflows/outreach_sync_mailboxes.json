@@ -1,0 +1,204 @@
+{
+  "name": "outreach_sync_mailboxes",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 4,
+              "triggerAtMinute": 50
+            }
+          ]
+        }
+      },
+      "id": "schedule-daily",
+      "name": "Schedule: Daily",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.outreach.io/api/v2/mailboxes?include=user&page%5Bsize%5D=200",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.api+json"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/vnd.api+json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "responseContainsNextURL",
+              "nextURL": "={{ $response.body.links ? $response.body.links.next : '' }}",
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.links || !$response.body.links.next }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "outreach-mailboxes",
+      "name": "Outreach: Mailboxes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "oAuth2Api": {
+          "id": "GyVW4j5ZbEKjDTRQ",
+          "name": "Outreach Sequence"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---- shared helpers (duplicated per Code node; n8n has no shared module) ----\nfunction classify(nm) {\n  const n = String(nm || '');\n  const l = n.toLowerCase();\n  let programme = 'Other';\n  if (/sopro/.test(l)) programme = 'SoPro';\n  else if (/microsoft/.test(l)) programme = 'Microsoft';\n  else if (/outbound|secure /.test(l)) programme = 'Secure Outbound';\n  let region = 'UNASSIGNED';\n  if (/belux/.test(l)) region = 'BeLux';\n  else if (/(^|[^a-z])nl([^a-z]|$)|netherlands|gemeente/.test(l)) region = 'NL';\n  else if (/uk&i|uk & i|\\buki\\b|united kingdom|\\buk\\b|ireland|dublin/.test(l)) region = 'UK&I';\n  // seller: text after the last \" - \", with any leading region token stripped\n  let seller = n.trim().split(/\\s-\\s/).pop().trim();\n  seller = seller.replace(/^(uk&i|uk & i|uki|belux|nl)\\s*/i, '').trim() || null;\n  return { programme, region, seller };\n}\nfunction num(a, k) { const v = a ? a[k] : null; return v == null ? null : (Number(v) || 0); }\nfunction ts(v) { return v ? String(v) : null; }\nfunction rel(o, k) {\n  const r = o && o.relationships && o.relationships[k];\n  return r && r.data && r.data.id != null ? String(r.data.id) : null;\n}\n// Every mapper returns at least one row. A row whose id is null is a SENTINEL: the\n// upsert SQL is `... SELECT $1 ... WHERE $1 IS NOT NULL`, so it writes nothing. This\n// keeps the batch loop moving when a chunk legitimately has no data (BeLux/NL have\n// prospects assigned but nothing sent yet, so their mailing pages come back empty).\nfunction orSentinel(rows, shape) {\n  return rows.length ? rows : [{ json: shape }];\n}\n// Flatten every page of a paginated Outreach response into one data[] + included[].\nfunction pages(items) {\n  const data = [], included = [];\n  for (const it of items) {\n    const b = (it && it.json) || {};\n    if (Array.isArray(b.data)) data.push(...b.data); else if (b.data) data.push(b.data);\n    if (Array.isArray(b.included)) included.push(...b.included);\n  }\n  return { data, included };\n}\nconst SKIP = /dummy|(^|[^a-z])test\\b|test of sales|test sales|test \\d/i;\n\n\n// /mailboxes -> outreach_mailbox. The mailbox is WHO SENT the email, and mailbox_id is the\n// only seller signal present on 100% of outreach_sequence_state rows.\n//\n// Do NOT try to shortcut this by joining outreach_sequence_state.mailbox_id onto\n// outreach_user.id — verified 24 Aug, those are separate id spaces that collide on small\n// integers: mailboxes 63 and 112 both resolved to a \"Jim Engelhard\" user, and mailbox 120\n// (788 delivered, the largest sender) resolved to nobody. The `user` relationship below is\n// the real owner.\nconst { data } = pages($input.all());\nconst rows = [];\nfor (const m of data) {\n  if (!m || m.id == null) continue;\n  const a = m.attributes || {};\n  rows.push({ json: {\n    id: String(m.id),\n    email: a.email || a.username || null,\n    user_id: rel(m, 'user'),\n    email_provider: a.emailProvider || a.sendMailbox || null,\n  }});\n}\nreturn orSentinel(rows, { id: null, email: null, user_id: null, email_provider: null });\n"
+      },
+      "id": "map-mailboxes",
+      "name": "Map Mailboxes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO outreach_mailbox (id, email, user_id, email_provider, loaded_at)\nSELECT $1, $2, $3, $4, now()\nWHERE $1 IS NOT NULL\nON CONFLICT (id) DO UPDATE SET\n  email          = EXCLUDED.email,\n  user_id        = EXCLUDED.user_id,\n  email_provider = EXCLUDED.email_provider,\n  loaded_at      = now();",
+        "options": {
+          "queryBatching": "single",
+          "queryReplacement": "={{ [$json.id, $json.email, $json.user_id, $json.email_provider] }}"
+        }
+      },
+      "id": "upsert-outreach_mailbox",
+      "name": "Upsert outreach_mailbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO data_quality_log (source, run_date, rows_in, rows_written, issues, issue_pct)\nSELECT 'outreach_mailboxes', CURRENT_DATE, (SELECT count(*) FROM outreach_mailbox), (SELECT count(*) FROM outreach_mailbox), (SELECT count(*) FROM outreach_mailbox WHERE user_id IS NULL), 0;",
+        "options": {
+          "queryBatching": "single"
+        }
+      },
+      "id": "write-data_quality_log",
+      "name": "Write data_quality_log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "ch1cQkzV21w5Wpxf",
+          "name": "CWSI"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "content": "## Outreach -> outreach_mailbox  (04:50 daily)\n\nNEW, 24 Aug — this is the SELLER FIX.\n\n\"The seller performance table shows no metrics / Steve is missing\" traces to there being no\ntrustworthy seller key. Verified against the loaded data:\n  - sequence NAME parsing gives first names only (Olivier, Erwin, Floris, Jim, Barry-John...)\n  - outreach_sequence.seller is the sequence OWNER - 'Aryamaan' on every row\n  - sequence_state.creator_user_id is who LOADED the prospect - Aryamaan on 10,419 of 10,420\n  - prospect.owner_user_id is NULL on 90% of rows\n  - mailbox_id is populated on 100% of rows, 12 distinct  <-- the only usable signal\n\nSo: fetch the mailboxes and their owning user, and resolve the seller through\noutreach_sequence_state.mailbox_id -> outreach_mailbox.user_id -> outreach_user.\n\nDO NOT join mailbox_id straight to outreach_user.id. It looks like it works (10 of 12\nresolve) and it is wrong: two mailboxes both resolve to a 'Jim Engelhard' user row, and\nmailbox 120 - the biggest sender at 788 delivered - resolves to nobody at all. Separate\nid spaces, colliding on small integers.\n\nTiny call (12 records, one page). Idempotent: upsert on id.",
+        "width": 520,
+        "height": 470
+      },
+      "id": "note",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: Daily": {
+      "main": [
+        [
+          {
+            "node": "Outreach: Mailboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outreach: Mailboxes": {
+      "main": [
+        [
+          {
+            "node": "Map Mailboxes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Mailboxes": {
+      "main": [
+        [
+          {
+            "node": "Upsert outreach_mailbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert outreach_mailbox": {
+      "main": [
+        [
+          {
+            "node": "Write data_quality_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false
+  }
+}
